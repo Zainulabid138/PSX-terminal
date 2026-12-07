@@ -6,9 +6,11 @@ import Scanner from './components/Scanner.jsx';
 import StockDetail from './components/StockDetail.jsx';
 import Watchlist from './components/Watchlist.jsx';
 import AskAssistant from './components/AskAssistant.jsx';
+import CommunityBuzz from './components/CommunityBuzz.jsx';
 import News from './components/News.jsx';
 import Alerts from './components/Alerts.jsx';
 import Opportunities from './components/Opportunities.jsx';
+import UptrendAlerts from './components/UptrendAlerts.jsx';
 import LiveRadar from './components/LiveRadar.jsx';
 import RupeeMovers from './components/RupeeMovers.jsx';
 import PennyStocks from './components/PennyStocks.jsx';
@@ -34,6 +36,7 @@ const NAV = [
   { id: 'radar', label: 'Live Radar', icon: '⚡' },
   { id: 'rupeemovers', label: 'Rupee Movers', icon: '💹' },
   { id: 'penny', label: 'Penny Stocks', icon: '🪙' },
+  { id: 'uptrend', label: 'Uptrend Alerts', icon: '🚀' },
   { id: 'buysignals', label: 'Buy Signals', icon: '📈' },
   { id: 'opportunities', label: 'Top Picks', icon: '💡' },
   { id: 'nextday', label: 'Next-Day', icon: '🌙' },
@@ -50,6 +53,7 @@ const NAV = [
   { id: 'earnings', label: 'Earnings', icon: '🗓️' },
   { id: 'dividends', label: 'Dividends', icon: '💰' },
   { id: 'assistant', label: 'AI Assistant', icon: '✦' },
+  { id: 'buzz', label: 'Community Buzz', icon: '💬' },
 ];
 
 function Clock() {
@@ -162,6 +166,7 @@ function Shell() {
           {view === 'outlook' && <MarketOutlook onSelect={openStock} />}
           {view === 'portfolio' && <Portfolio onSelect={openStock} />}
           {view === 'paper' && <PaperTrading onSelect={openStock} />}
+          {view === 'uptrend' && <UptrendAlerts onSelect={openStock} />}
           {view === 'opportunities' && <Opportunities onSelect={openStock} />}
           {view === 'radar' && <LiveRadar onSelect={openStock} />}
           {view === 'rupeemovers' && <RupeeMovers onSelect={openStock} />}
@@ -181,6 +186,7 @@ function Shell() {
           {view === 'earnings' && <EarningsCalendar onSelect={openStock} />}
           {view === 'dividends' && <Dividends onSelect={openStock} />}
           {view === 'assistant' && <AskAssistant onSelect={openStock} />}
+          {view === 'buzz' && <CommunityBuzz onSelect={openStock} />}
           {view === 'detail' && (
             <div className="detail-view">
               <button className="back-btn" onClick={() => setView('market')}>← Back</button>

@@ -7,6 +7,7 @@ import { analyzeTape } from '../lib/tape.js';
 import { project, PROJECTION_HORIZONS } from '../lib/projection.js';
 import { fmtPrice, fmtPKR, fmtVolume, fmtNum, fmtPct, shariahStatus } from '../utils/format.js';
 import { traderDesk } from '../lib/traderDesk.js';
+import { analyzeNews } from '../lib/newsSentiment.js';
 
 /** Trader's Desk — a forward, trader-voice opinion + game plan (not a day report). */
 function TraderDeskPanel({ a, regime }) {
@@ -143,14 +144,15 @@ function QuickAlert({ symbol, price }) {
   );
 }
 
-/** Latest official filings for the current symbol (factual headlines only). */
-function StockNews({ symbol }) {
+/** News & Fundamentals — classifies the REAL filings as good/bad news and
+ *  combines that with the technical trend for a plain verdict. */
+function StockNews({ symbol, a }) {
   const { getAnnouncements } = useMarket();
   const [items, setItems] = useState(null);
   useEffect(() => {
     let alive = true;
     setItems(null);
-    getAnnouncements({ type: 'C', count: 6, symbol }).then((res) => {
+    getAnnouncements({ type: 'C', count: 10, symbol }).then((res) => {
       if (!alive) return;
       const list = res.ok ? res.data.items.filter((i) => !i.symbol || i.symbol === symbol) : [];
       setItems(list);
@@ -158,20 +160,31 @@ function StockNews({ symbol }) {
     return () => { alive = false; };
   }, [symbol, getAnnouncements]);
 
+  const news = items != null ? analyzeNews(items, a) : null;
+
   return (
     <div className="card">
-      <div className="card__head"><span>Latest Filings — {symbol}</span></div>
-      {items == null && <Spinner label="Loading filings…" />}
+      <div className="card__head"><span>News &amp; Fundamentals — {symbol}</span>
+        {news && <span className={`news-badge news-badge--${news.tone}`}>{news.label}</span>}
+      </div>
+      {items == null && <Spinner label="Reading filings…" />}
       {items != null && items.length === 0 && <Empty>No recent announcements from source for {symbol}.</Empty>}
-      {items != null && items.length > 0 && (
-        <div className="filings">
-          {items.map((it, i) => (
-            <div key={i} className="filing">
-              <div className="filing__meta">{it.date} {it.time}</div>
-              <div className="filing__title">{it.title}</div>
-              {it.pdfUrl && <a href={it.pdfUrl} target="_blank" rel="noreferrer" className="link-btn">Official PDF ↗</a>}
-            </div>
-          ))}
+      {news && items.length > 0 && (
+        <div className="news-wrap">
+          <div className={`news-summary news-summary--${news.tone}`}>
+            <div className="news-summary__line">{news.summary}</div>
+            {news.verdict && <div className="news-summary__verdict">{news.verdict}</div>}
+          </div>
+          <div className="filings">
+            {news.list.map((it, i) => (
+              <div key={i} className={`filing filing--${it.tone}`}>
+                <div className="filing__meta">{it.date} {it.time}{it.label !== '•' && <span className={`filing__tag filing__tag--${it.tone}`}>{it.label}</span>}</div>
+                <div className="filing__title">{it.title}</div>
+                {it.pdfUrl && <a href={it.pdfUrl} target="_blank" rel="noreferrer" className="link-btn">Official PDF ↗</a>}
+              </div>
+            ))}
+          </div>
+          <div className="sizer__note">News is classified from the official filing titles by keyword (approximate — open the PDF for detail). Good news rarely reverses a down-trend on its own; the price has to confirm it.</div>
         </div>
       )}
     </div>
@@ -307,7 +320,7 @@ export default function StockDetail({ symbol }) {
 
         {a && a.ok && <ProjectionPanel a={a} />}
         <StockTape symbol={symbol} />
-        <StockNews symbol={symbol} />
+        <StockNews symbol={symbol} a={a} />
 
         <div className="card analysis-card">
           <div className="card__head"><span>Institutional Analysis — evidence-based, probability-driven</span></div>

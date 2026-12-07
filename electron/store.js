@@ -28,6 +28,11 @@ const DEFAULTS = {
     refreshSeconds: 10,
     soundAlerts: true,
     desktopNotifications: true,
+    // AI Assistant mode. 'local' = free offline rule-based engine (default).
+    // 'claude' = user's own Claude API key (per-message cost, needs internet).
+    aiProvider: 'local',
+    claudeApiKey: '',
+    claudeModel: 'claude-haiku-5-5',
   },
 };
 

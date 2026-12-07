@@ -19,8 +19,17 @@ const dayKeyOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${
 const heldDur = (a, b) => { if (!a || !b) return ''; const m = Math.max(0, Math.round((b - a) / 60000)); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
 
 export default function PaperTrading({ onSelect }) {
-  const { paper, startPaper, resetPaper, equityRows } = useMarket();
+  const { paper, startPaper, resetPaper, equityRows, setPaperPriority } = useMarket();
   const [cap, setCap] = useState('5000');
+  const [prio, setPrio] = useState('');
+  const priority = paper?.priority || [];
+  const addPriority = (s) => {
+    const v = String(s ?? prio).toUpperCase().trim();
+    if (!v) return;
+    if (!priority.includes(v)) setPaperPriority([...priority, v]);
+    setPrio('');
+  };
+  const removePriority = (s) => setPaperPriority(priority.filter((x) => x !== s));
   const status = getMarketStatus();
   const priceOf = (sym) => { const r = equityRows.find((x) => x.symbol === sym); return r ? r.current : null; };
   const breadth = useMemo(() => {
@@ -84,15 +93,15 @@ export default function PaperTrading({ onSelect }) {
           </div>
           <div className="pt-modes">
             <button className="pt-mode pt-mode--primary" onClick={() => startPaper(cap, 'intraday')}>
-              <b>⚡ Intraday (day trading)</b>
-              <span>Buys momentum stocks (volume pushing up, near the day's high) and <b>takes profit the moment they pull back from their high</b> — no waiting for a fixed target. Closes everything before market close (same-day). This is what you described.</span>
+              <b>⚡ Intraday (day trading) — selective</b>
+              <span>Only takes <b>A+ confluence setups</b>: a confirmed Stage-2 up-trend holding value (VWAP) with <b>2+ confirmations aligned</b> (leader vs KSE-100, strong bull %, big buyers on tape, MACD up). <b>Fewer, higher-quality trades</b> — one best pick per scan, max ~4/day. Cuts losses fast (−1 to −1.5%), lets winners run; skips red-market & overbought tops; stops for the day after 3 losses. Quality over quantity.</span>
             </button>
             <button className="pt-mode" onClick={() => startPaper(cap, 'swing')}>
               <b>📈 Swing (multi-day)</b>
               <span>Buys the app's dip-turn signals and holds until the stop or target — can run for several days. Steadier, fewer trades.</span>
             </button>
           </div>
-          <div className="sizer__note">Up to 3 positions at a time. Rights-issue / distribution stocks are excluded. Acts automatically while the app is open; prices move during market hours (Mon–Thu 9:30–3:30). Whole shares only — just like a real account.</div>
+          <div className="sizer__note">Up to 3 positions, max ~4 new trades/day — it waits for the <b>best</b> setups rather than churning. No guarantee of ~80% wins (no system is); being selective is what lifts the win rate and stops the loss bleed. Rights-issue / distribution stocks excluded. Acts automatically while the app is open during market hours (Mon–Thu 9:30–3:30). Whole shares only.</div>
         </div>
       </div>
     );
@@ -122,6 +131,33 @@ export default function PaperTrading({ onSelect }) {
           <span>The AI is <b>holding off on new buys</b> — it won't fight a falling market ("sab girega"). It will resume entering when breadth improves. Existing positions are still managed normally.</span>
         </div>
       )}
+
+      {/* My priority stocks — agent checks these first */}
+      <div className="card">
+        <div className="card__head"><span>⭐ My Priority Stocks — agent inhe PEHLE dekhega</span></div>
+        <div className="sizer__note">Apne stocks yahan add karo. Har scan me agent <b>pehle inko</b> dekhega — agar inme koi <b>A+ setup</b> hoga to wahi lega; agar inka mamla theek na ho to <b>bahar ke stocks</b> pe jayega. Quality gate inpe bhi lagta hai, to kharab setup phir bhi nahi lega.</div>
+        <div className="pt-prio">
+          <input
+            list="pt-prio-syms"
+            value={prio}
+            onChange={(e) => setPrio(e.target.value.toUpperCase())}
+            onKeyDown={(e) => e.key === 'Enter' && addPriority()}
+            placeholder="Symbol add karo — e.g. OGDC, HUBC, MEHT…"
+          />
+          <datalist id="pt-prio-syms">{equityRows.map((r) => <option key={r.symbol} value={r.symbol} />)}</datalist>
+          <button className="btn-primary" onClick={() => addPriority()}>Add</button>
+        </div>
+        {priority.length > 0 ? (
+          <div className="pt-prio-chips">
+            {priority.map((s) => (
+              <span key={s} className="pt-chip">
+                <b className="link" onClick={() => onSelect(s)}>{s}</b>
+                <button className="pt-chip__x" onClick={() => removePriority(s)} title="Remove">×</button>
+              </span>
+            ))}
+          </div>
+        ) : <span className="muted small">Abhi koi priority stock nahi — agent poore market me se best A+ setup dhoondega.</span>}
+      </div>
 
       {/* Equity summary */}
       <div className="jr-stats">
@@ -166,22 +202,38 @@ export default function PaperTrading({ onSelect }) {
               <div className="pt-day__body">
                 {g.trades.map((c) => {
                   const win = c.pl > 0.005; const loss = c.pl < -0.005;
-                  const tag = win ? 'WIN 🎯' : loss ? 'LOSS ⛔' : 'FLAT ➖';
-                  const cls = win ? 'pos' : loss ? 'neg' : 'muted';
+                  const tag = win ? 'WIN' : loss ? 'LOSS' : 'FLAT';
+                  const ico = win ? '🎯' : loss ? '⛔' : '➖';
                   const plPct = c.entry ? ((c.exit - c.entry) / c.entry) * 100 : 0;
+                  const buyAmt = c.entry * c.qty;
+                  const sellAmt = c.exit * c.qty;
                   return (
                     <div key={c.id} className={`pt-trade pt-trade--${win ? 'win' : loss ? 'loss' : 'flat'}`}>
                       <div className="pt-trade__top">
-                        <b className="link" onClick={() => onSelect(c.symbol)}>{c.symbol}</b>
-                        <span className={`${cls} bold`}>{tag} {c.pl >= 0 ? '+' : ''}{rs(c.pl)} <span className="muted" style={{ fontWeight: 400 }}>({plPct >= 0 ? '+' : ''}{plPct.toFixed(1)}%)</span></span>
+                        <div className="pt-trade__sym">
+                          <b className="link" onClick={() => onSelect(c.symbol)}>{c.symbol}</b>
+                          <span className={`pt-badge pt-badge--${win ? 'win' : loss ? 'loss' : 'flat'}`}>{ico} {tag}</span>
+                        </div>
+                        <span className="muted small">held {heldDur(c.openedAt, c.exitAt)}</span>
                       </div>
                       <div className="pt-trade__legs">
-                        <span className="pt-leg pt-leg--buy">🟢 Bought <b>{clock(c.openedAt)}</b> @ {fmtPrice(c.entry)} · {c.qty} sh</span>
-                        <span className="pt-leg pt-leg--sell">🔴 Sold <b>{clock(c.exitAt)}</b> @ {fmtPrice(c.exit)}</span>
-                        <span className="muted">held {heldDur(c.openedAt, c.exitAt)}</span>
+                        <div className="pt-leg pt-leg--buy">
+                          <span className="pt-leg__k">🟢 Bought</span>
+                          <span className="pt-leg__v"><b>{clock(c.openedAt)}</b> · {c.qty} sh @ {fmtPrice(c.entry)}</span>
+                          <span className="pt-leg__amt">{rs(buyAmt)}</span>
+                        </div>
+                        <div className="pt-leg pt-leg--sell">
+                          <span className="pt-leg__k">🔴 Sold</span>
+                          <span className="pt-leg__v"><b>{clock(c.exitAt)}</b> @ {fmtPrice(c.exit)}</span>
+                          <span className="pt-leg__amt">{rs(sellAmt)}</span>
+                        </div>
                       </div>
                       {c.exitReason && <div className="pt-trade__why"><span className="muted">Exit:</span> {c.exitReason}</div>}
                       {c.reason && <div className="pt-trade__why"><span className="muted">Entry:</span> {c.reason}</div>}
+                      <div className={`pt-trade__foot pt-trade__foot--${win ? 'win' : loss ? 'loss' : 'flat'}`}>
+                        <span className="pt-foot__label">{win ? 'Profit' : loss ? 'Loss' : 'Net'}</span>
+                        <span className="pt-foot__pl">{c.pl >= 0 ? '+' : ''}{rs(c.pl)} <span className="pt-foot__pct">({plPct >= 0 ? '+' : ''}{plPct.toFixed(1)}%)</span></span>
+                      </div>
                     </div>
                   );
                 })}

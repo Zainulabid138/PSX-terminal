@@ -33,7 +33,21 @@ export function traderDesk(a, regime) {
 
   let lean, tone, badge, headline, thesis, plan = {};
 
-  if (st === 4) {
+  // --- HIGH PRIORITY: a sharp move TODAY overrides the slow EOD read ---
+  // The stage/trend read is built from historical daily closes and is blind to a
+  // sudden news-driven crash or a circuit lock happening right now. A ~−10% day
+  // is almost always news/corporate-action the chart can't see — so instead of a
+  // bland "needs a breakout", we flag it honestly and refuse to guess the reason.
+  const todayPct = m.todayChangePct;
+  const crash = todayPct != null && todayPct <= -7;   // near/at the −10% lower circuit
+  const atLowerCircuit = todayPct != null && todayPct <= -9.5;
+
+  if (crash) {
+    lean = 'avoid'; tone = 'sell'; badge = '⚠️ SHARP DROP TODAY';
+    headline = `Down ${Math.abs(todayPct).toFixed(1)}% today — this looks like news, not a normal setup. Find out WHY before anything.`;
+    thesis = `Price fell ${Math.abs(todayPct).toFixed(1)}% today${atLowerCircuit ? ' — at/near the −10% lower circuit, so it may be FROZEN (you often can’t even trade it at this price)' : ''}. A one-day move this size is almost always driven by NEWS or a corporate action that the chart cannot see. The app has no confirmed reason and will not guess one — check the News / Announcements tab first. Do NOT "buy the dip" on a falling knife until (a) you know the reason, and (b) it actually stops falling and stabilises. ⚠️ The stage/trend read below is from historical daily data and does NOT yet include today’s drop${rel}.`;
+    plan = { trigger: 'Stand aside — first learn the reason (News / Announcements), then wait for it to stop falling', invalidation: 'N/A — this is not a buy right now', target: '—', timeframe: 'Do nothing until the reason is known and it stabilises' };
+  } else if (st === 4) {
     lean = 'avoid'; tone = 'sell'; badge = 'AVOID — downtrend';
     headline = "It's in a down-trend — I'm not a buyer here; bounces are for selling, not chasing.";
     thesis = `This is a Stage-4 down-trend (only ${bull}% bullish), price sitting below its key moving averages${rel}. In a down-trend, rallies tend to fail and "cheap" gets cheaper. A trader stays out of the long side until it stops falling, builds a base, and reclaims its 200-day line (${px(ema200)}). Until then, capital is better used elsewhere.`;

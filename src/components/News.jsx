@@ -1,13 +1,21 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useMarket } from '../store/MarketContext.jsx';
 import { Spinner, Empty } from './common.jsx';
+import { classifyFiling } from '../lib/newsSentiment.js';
 
 /**
- * News — official PSX company announcements (factual headlines only).
- * Shows real filings (date, time, symbol, company, title) with a link to the
- * official PDF. No AI summaries, no invented content. If the source returns
- * nothing, it says so plainly.
+ * News — official PSX company announcements, now classified by keyword into
+ * positive / negative / neutral (dividend, expansion, profit up vs loss, rights
+ * issue, resignation…). Real filings only; classification is approximate (from
+ * the title) — open the PDF for detail. Tap a positive-news symbol to open the
+ * stock and see whether its chart supports a buy (engine levels + verdict).
  */
+const TONE_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'pos', label: '📈 Good news' },
+  { id: 'neg', label: '⚠ Bad news' },
+];
+
 export default function News({ onSelect }) {
   const { getAnnouncements } = useMarket();
   const [items, setItems] = useState([]);
@@ -15,6 +23,7 @@ export default function News({ onSelect }) {
   const [error, setError] = useState('');
   const [offset, setOffset] = useState(0);
   const [filter, setFilter] = useState('');
+  const [tone, setTone] = useState('all');
   const COUNT = 30;
 
   const load = useCallback(async (off) => {
@@ -31,21 +40,37 @@ export default function News({ onSelect }) {
 
   useEffect(() => { load(offset); }, [load, offset]);
 
-  const shown = filter
-    ? items.filter((i) => (i.symbol || '').toUpperCase().includes(filter.toUpperCase()) || (i.title || '').toUpperCase().includes(filter.toUpperCase()))
-    : items;
+  const classified = useMemo(() => items.map((it) => ({ ...it, news: classifyFiling(it.title) })), [items]);
+  const posCount = classified.filter((i) => i.news.tone === 'pos').length;
+  const negCount = classified.filter((i) => i.news.tone === 'neg').length;
+
+  const shown = classified.filter((i) => {
+    if (tone !== 'all' && i.news.tone !== tone) return false;
+    if (filter) {
+      const f = filter.toUpperCase();
+      if (!(i.symbol || '').toUpperCase().includes(f) && !(i.title || '').toUpperCase().includes(f)) return false;
+    }
+    return true;
+  });
 
   return (
     <div className="news">
       <div className="news__bar">
         <input className="news__search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter by symbol or keyword…" />
+        <div className="news__tones">
+          {TONE_FILTERS.map((t) => (
+            <button key={t.id} className={tone === t.id ? 'active' : ''} onClick={() => setTone(t.id)}>
+              {t.label}{t.id === 'pos' && posCount ? ` (${posCount})` : t.id === 'neg' && negCount ? ` (${negCount})` : ''}
+            </button>
+          ))}
+        </div>
         <div className="news__page">
           <button disabled={offset === 0 || status === 'loading'} onClick={() => setOffset(Math.max(0, offset - COUNT))}>← Newer</button>
           <span className="muted">rows {offset + 1}–{offset + COUNT}</span>
           <button disabled={status === 'loading'} onClick={() => setOffset(offset + COUNT)}>Older →</button>
         </div>
       </div>
-      <div className="news__note">Official PSX company announcements (source: dps.psx.com.pk). Headlines and official PDFs only — no AI-generated summaries.</div>
+      <div className="news__note">Official PSX filings (source: dps.psx.com.pk), auto-tagged good/bad/neutral by keyword — approximate, open the PDF for detail. <b>Tap a 📈 positive-news symbol</b> to see if its chart supports a buy (levels + verdict in the stock view). Good news rarely reverses a down-trend on its own.</div>
 
       {status === 'loading' && <Spinner label="Loading announcements…" />}
       {status === 'error' && <Empty>Data unavailable from source: {error}</Empty>}
@@ -57,17 +82,18 @@ export default function News({ onSelect }) {
               <thead>
                 <tr>
                   <th className="left">Date</th><th className="left">Time</th><th className="left">Symbol</th>
-                  <th className="left">Company</th><th className="left">Title</th><th className="left">Document</th>
+                  <th className="left">Company</th><th className="left">Title</th><th className="left">News</th><th className="left">Document</th>
                 </tr>
               </thead>
               <tbody>
                 {shown.map((it, i) => (
-                  <tr key={i}>
+                  <tr key={i} className={it.news.tone !== 'neutral' ? `news-row--${it.news.tone}` : ''}>
                     <td className="left muted">{it.date || '—'}</td>
                     <td className="left muted">{it.time || '—'}</td>
                     <td className="left bold link" onClick={() => it.symbol && onSelect(it.symbol)}>{it.symbol || '—'}</td>
                     <td className="left muted ellipsis">{it.name || '—'}</td>
                     <td className="left">{it.title || '—'}</td>
+                    <td className="left">{it.news.tone !== 'neutral' ? <span className={`news-tag news-tag--${it.news.tone}`}>{it.news.label}</span> : <span className="muted">·</span>}</td>
                     <td className="left">{it.pdfUrl ? <a href={it.pdfUrl} target="_blank" rel="noreferrer" className="link-btn">PDF ↗</a> : <span className="muted">—</span>}</td>
                   </tr>
                 ))}

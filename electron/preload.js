@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('psx', {
   getIntraday: (symbol) => ipcRenderer.invoke('psx:intraday', symbol),
   getAnnouncements: (opts) => ipcRenderer.invoke('psx:announcements', opts),
   getPayouts: (symbol) => ipcRenderer.invoke('psx:payouts', symbol),
+  getTradingViewIdeas: (symbol) => ipcRenderer.invoke('psx:tv-ideas', symbol),
+  getInvestifyPosts: (symbol) => ipcRenderer.invoke('psx:investify', symbol),
 
   // --- Persistence (watchlist / notes / settings / alerts) ---
   getState: () => ipcRenderer.invoke('store:get'),
@@ -30,6 +32,10 @@ contextBridge.exposeInMainWorld('psx', {
   setHoldings: (holdings) => ipcRenderer.invoke('store:holdings', holdings),
   setPaper: (paper) => ipcRenderer.invoke('store:paper', paper),
 
+  // --- Optional Claude AI assistant (uses the user's own API key) ---
+  askClaude: (payload) => ipcRenderer.invoke('ai:ask', payload),
+
   // --- Desktop notifications ---
   notify: (title, body) => ipcRenderer.invoke('app:notify', { title, body }),
+  openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
 });

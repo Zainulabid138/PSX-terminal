@@ -332,6 +332,231 @@ async function getPayouts(symbol) {
   return { symbol, items };
 }
 
+// ---------------------------------------------------------------------------
+// Community Buzz — public TradingView ideas for a PSX symbol (VIEW-ONLY)
+// ---------------------------------------------------------------------------
+// Scrapes the public ideas page https://www.tradingview.com/symbols/PSX-{SYM}/ideas/.
+// These are OTHER PEOPLE'S unverified opinions, NOT signals — the UI labels them
+// loudly. Honesty rule still applies: if nothing parses, we return [] and the UI
+// shows "No public ideas found" — we never fabricate discussion.
+//
+// TradingView server-renders idea cards with the long-stable `tv-widget-idea`
+// class family. Site markup can change (same risk as the PSX token) — if the
+// feed ever goes empty, re-check these selectors against the live page first.
+const TV_BASE = 'https://www.tradingview.com';
+const TV_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Accept': 'text/html,application/xhtml+xml',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+function absUrl(href) {
+  if (!href) return null;
+  if (/^https?:\/\//i.test(href)) return href;
+  return TV_BASE + (href.startsWith('/') ? href : '/' + href);
+}
+
+async function getTradingViewIdeas(symbol) {
+  const sym = String(symbol || '').toUpperCase().trim();
+  if (!sym) return { symbol: sym, ideas: [], source: 'tradingview' };
+  const url = `${TV_BASE}/symbols/PSX-${encodeURIComponent(sym)}/ideas/`;
+
+  let html;
+  try {
+    const res = await fetchRaw(url, { headers: TV_HEADERS });
+    if (!res.ok) return { symbol: sym, ideas: [], source: 'tradingview', error: `TradingView ${res.status}` };
+    html = await res.text();
+  } catch (e) {
+    return { symbol: sym, ideas: [], source: 'tradingview', error: (e && e.message) || 'Network error reaching TradingView.' };
+  }
+
+  const $ = cheerio.load(html);
+  const ideas = [];
+  const seen = new Set();
+
+  const push = (o) => {
+    if (!o || !o.title || !o.url || seen.has(o.url)) return;
+    seen.add(o.url);
+    ideas.push(o);
+  };
+
+  // Primary: the classic server-rendered idea cards.
+  $('.tv-widget-idea').each((_, el) => {
+    const $el = $(el);
+    const $title = $el.find('a.tv-widget-idea__title').first();
+    const title = $title.text().trim();
+    const href = absUrl($title.attr('href'));
+    const snippet = $el.find('.tv-widget-idea__description-row, .tv-widget-idea__description').first().text().trim();
+    const author = $el.find('.tv-widget-idea__username, .tv-card-author, a[href^="/u/"]').first().text().trim();
+    const authorUrl = absUrl($el.find('a[href^="/u/"]').first().attr('href'));
+    const $ts = $el.find('.tv-widget-idea__timestamp, [data-timestamp]').first();
+    const tsAttr = $ts.attr('data-timestamp');
+    const ms = tsAttr ? Math.round(parseFloat(tsAttr) * 1000) : null;
+    const long = $el.find('.tv-widget-idea__label--long, .tv-idea-label--long').length > 0;
+    const short = $el.find('.tv-widget-idea__label--short, .tv-idea-label--short').length > 0;
+    push({ title, url: href, snippet: snippet || null, author: author || null, authorUrl, ms: ms || null, bias: long ? 'long' : short ? 'short' : null });
+  });
+
+  // Fallback: any anchor that points to a TradingView chart idea (/chart/{SYM}/...).
+  if (!ideas.length) {
+    $(`a[href*="/chart/${sym}/"]`).each((_, el) => {
+      const $a = $(el);
+      const title = $a.text().trim();
+      if (title.length < 6) return; // skip image/icon links
+      push({ title, url: absUrl($a.attr('href')), snippet: null, author: null, authorUrl: null, ms: null, bias: null });
+    });
+  }
+
+  return { symbol: sym, ideas: ideas.slice(0, 25), source: 'tradingview', sourceUrl: url };
+}
+
+// ---------------------------------------------------------------------------
+// Community Buzz — Investify.pk PSX discussion (VIEW-ONLY, primary source)
+// ---------------------------------------------------------------------------
+// Investify.pk hosts a moderated PSX community. Pages are server-rendered and
+// public (no login): /community (full feed) and /company/{SYM}/discussion
+// (per-stock thread). Posts carry a ticker, a Bullish/Bearish/Neutral tag, a
+// "Rs X when posted" price, author and a relative time.
+//
+// These are OTHER PEOPLE'S unverified opinions — NOT signals. UI labels them
+// loudly. Honesty rule holds: if nothing parses we return [] (never fabricate).
+//
+// Investify is a Next.js app. We FIRST try the embedded data blob
+// (__NEXT_DATA__ / Next flight chunks) and deep-scan it for post objects; if
+// that yields nothing we fall back to text-anchored HTML parsing ("when posted"
+// + /company/<TICKER>/ links are the stable anchors). If the site's shape ever
+// changes and the feed goes empty, re-check these two anchors against the live
+// page before assuming the network broke.
+const INVESTIFY = 'https://www.investify.pk';
+const INVESTIFY_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Accept': 'text/html,application/xhtml+xml',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+const SENTIMENT_RE = /^(bullish|bearish|neutral)$/i;
+function normSentiment(s) {
+  if (!s) return null;
+  const m = String(s).match(/bullish|bearish|neutral/i);
+  return m ? m[0].toLowerCase() : null;
+}
+
+// Recursively hunt a parsed JSON tree for objects that look like discussion posts.
+function deepFindPosts(node, out, depth = 0) {
+  if (!node || depth > 10 || out.length > 200) return;
+  if (Array.isArray(node)) { for (const x of node) deepFindPosts(x, out, depth + 1); return; }
+  if (typeof node !== 'object') return;
+  const keys = Object.keys(node);
+  const bodyKey = keys.find((k) => /^(body|text|content|comment|message|description|post)$/i.test(k) && typeof node[k] === 'string' && node[k].trim().length >= 6);
+  if (bodyKey) {
+    const pickStr = (re) => { const k = keys.find((kk) => re.test(kk) && (typeof node[kk] === 'string' || typeof node[kk] === 'number')); return k != null ? String(node[k]) : null; };
+    const ticker = pickStr(/^(symbol|ticker|scrip|stock|company|companycode)$/i);
+    const author = pickStr(/^(author|username|user_?name|handle|poster|createdby|name)$/i)
+      || (node.user && (node.user.username || node.user.name)) || (node.author && (node.author.username || node.author.name)) || null;
+    const sentiment = normSentiment(pickStr(/sentiment|view|bias|stance|tag|label/i));
+    if (ticker || sentiment || author) {
+      out.push({
+        body: node[bodyKey].trim(),
+        ticker: ticker ? ticker.toUpperCase().replace(/[^A-Z0-9]/g, '') : null,
+        author: author ? String(author) : null,
+        sentiment,
+        time: pickStr(/time?ago|timeago|ago|created|posted|date|^time$/i),
+        price: pickStr(/pricewhenposted|price/i),
+      });
+    }
+  }
+  for (const k of keys) deepFindPosts(node[k], out, depth + 1);
+}
+
+function postsFromNextData(html) {
+  const out = [];
+  const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (m) {
+    try { deepFindPosts(JSON.parse(m[1]), out); } catch (_) { /* ignore */ }
+  }
+  return out;
+}
+
+// Fallback: anchor on the "when posted" price chip + /company/<T>/ links.
+function postsFromHtml($) {
+  const out = [];
+  const candidates = $('article, li, [class*="ost" i], [class*="omment" i], [class*="ard" i]');
+  candidates.each((_, el) => {
+    const $el = $(el);
+    const text = $el.text().replace(/\s+/g, ' ').trim();
+    if (!/when posted/i.test(text)) return;
+    // Avoid huge outer containers: require a single "when posted" occurrence.
+    if ((text.match(/when posted/gi) || []).length !== 1) return;
+    const tickerA = $el.find('a[href*="/company/"]').first();
+    const href = tickerA.attr('href') || '';
+    const tkMatch = href.match(/\/company\/([A-Za-z0-9]+)\b/);
+    const ticker = tkMatch ? tkMatch[1].toUpperCase() : null;
+    // NOTE: cheerio .text() concatenates child elements WITHOUT spaces, so
+    // tokens can glue together ("ENGROHBearish") — match without \b and strip
+    // the known chips (ticker, sentiment, price, time, actions) from the body.
+    const sMatch = text.match(/(bullish|bearish|neutral)/i);
+    const pMatch = text.match(/Rs\s*([\d.,]+)\s*when posted/i);
+    const timeRe = /\d+\s*(?:sec|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|wk|week|weeks|mo|month|months|yr|year|years)\.?\s*ago|yesterday|just now/i;
+    const tMatch = text.match(timeRe);
+    let body = text;
+    if (ticker) body = body.replace(new RegExp(ticker, 'ig'), ' ');
+    body = body
+      .replace(/Rs\s*[\d.,]+\s*when posted/ig, ' ')
+      .replace(/(bullish|bearish|neutral)/ig, ' ')
+      .replace(new RegExp(timeRe.source, 'ig'), ' ')
+      .replace(/stock discussion/ig, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      // Trailing action-button cluster ("LikeReply", "Like Reply Share") — case-
+      // sensitive & end-anchored so prose like "shareholders" is never touched.
+      .replace(/\s*(?:Like|Reply|Share|Report|Follow|Comment|Save)+\s*$/g, '')
+      .trim();
+    if (body.length < 4) return;
+    if (body.length > 400) body = body.slice(0, 400) + '…';
+    out.push({
+      body, ticker,
+      author: null,
+      sentiment: sMatch ? sMatch[1].toLowerCase() : null,
+      time: tMatch ? tMatch[0] : null,
+      price: pMatch ? pMatch[1] : null,
+    });
+  });
+  return out;
+}
+
+async function getInvestifyPosts(symbol) {
+  const sym = String(symbol || '').toUpperCase().trim();
+  const url = sym ? `${INVESTIFY}/company/${encodeURIComponent(sym)}/discussion` : `${INVESTIFY}/community`;
+
+  let html;
+  try {
+    const res = await fetchRaw(url, { headers: INVESTIFY_HEADERS });
+    if (!res.ok) return { source: 'investify', symbol: sym, posts: [], sourceUrl: url, error: `Investify ${res.status}` };
+    html = await res.text();
+  } catch (e) {
+    return { source: 'investify', symbol: sym, posts: [], sourceUrl: url, error: (e && e.message) || 'Network error reaching Investify.' };
+  }
+
+  let posts = postsFromNextData(html);
+  if (!posts.length) {
+    const $ = cheerio.load(html);
+    posts = postsFromHtml($);
+  }
+
+  // Dedupe by body text, and (on a per-stock page) prefer that symbol's posts.
+  const seen = new Set();
+  const clean = [];
+  for (const p of posts) {
+    const key = (p.body || '').slice(0, 80).toLowerCase();
+    if (!p.body || seen.has(key)) continue;
+    seen.add(key);
+    clean.push({ ...p, ticker: p.ticker || sym || null });
+  }
+  return { source: 'investify', symbol: sym, posts: clean.slice(0, 30), sourceUrl: url };
+}
+
 module.exports = {
   getSymbols,
   getMarketWatch,
@@ -339,4 +564,6 @@ module.exports = {
   getIntraday,
   getAnnouncements,
   getPayouts,
+  getTradingViewIdeas,
+  getInvestifyPosts,
 };

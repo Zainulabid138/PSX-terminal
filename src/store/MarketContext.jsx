@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { analyze } from '../lib/aiEngine.js';
 import { vwapFromTicks } from '../lib/indicators.js';
-import { applyStrategy, marketRegime, horizonFit, buyTurnSignal, holdingStrategy } from '../lib/strategy.js';
+import { applyStrategy, marketRegime, horizonFit, buyTurnSignal, holdingStrategy, uptrendState } from '../lib/strategy.js';
 import { detectCorporateAction, tapeWarning } from '../lib/corporateAction.js';
 import { analyzeTape } from '../lib/tape.js';
 import { getMarketStatus } from '../utils/marketStatus.js';
@@ -21,7 +21,13 @@ import { getMarketStatus } from '../utils/marketStatus.js';
  * of through Electron) we surface a clear message instead of fabricating data.
  */
 
-const MarketContext = createContext(null);
+// Singleton context. In the packed Electron build (file://) this module can be
+// EVALUATED TWICE (a Capacitor dynamic-import chunk re-runs shared modules),
+// which would create two separate `createContext` objects — the Provider using
+// one and consumers the other, so `useMarket()` returns null and the whole app
+// renders a blank black screen. Caching the context on `globalThis` guarantees
+// every evaluation shares the SAME context object, so it can never desync.
+const MarketContext = (globalThis.__PSX_MARKET_CTX__ || (globalThis.__PSX_MARKET_CTX__ = createContext(null)));
 export const useMarket = () => useContext(MarketContext);
 
 const hasBridge = typeof window !== 'undefined' && !!window.psx;
@@ -77,7 +83,7 @@ export function MarketProvider({ children }) {
   const [error, setError] = useState(hasBridge ? null : 'Not running inside the desktop app. Launch with "npm run dev" so the Electron backend can fetch live PSX data.');
   const [loading, setLoading] = useState(true);
   const [watchlist, setWatchlistState] = useState([]);
-  const [settings, setSettings] = useState({ refreshSeconds: 10, soundAlerts: true, desktopNotifications: true });
+  const [settings, setSettings] = useState({ refreshSeconds: 10, soundAlerts: true, desktopNotifications: true, aiProvider: 'local', claudeApiKey: '', claudeModel: 'claude-haiku-5-5' });
   const [alerts, setAlertsState] = useState([]);
   const [journal, setJournalState] = useState([]);
   const journalRef = useRef([]);
@@ -143,7 +149,7 @@ export function MarketProvider({ children }) {
     window.psx.getState().then((res) => {
       if (res.ok) {
         setWatchlistState(res.data.watchlist || []);
-        setSettings(res.data.settings || { refreshSeconds: 10, soundAlerts: true, desktopNotifications: true });
+        setSettings({ refreshSeconds: 10, soundAlerts: true, desktopNotifications: true, aiProvider: 'local', claudeApiKey: '', claudeModel: 'claude-haiku-5-5', ...(res.data.settings || {}) });
         setAlertsState(res.data.alerts || []);
         setRadarLogState(pruneLog(res.data.radarLog || []));
         setJournalState(res.data.journal || []);
@@ -319,6 +325,12 @@ export function MarketProvider({ children }) {
     for (const h of corp.hits) warnings.push({ severity: h.severity, type: h.type, text: `${h.type} — ${h.note}`, date: h.date });
     const tw = tapeWarning(a?.tape);
     if (tw) warnings.push({ severity: 'high', type: 'Tape', text: tw });
+    // SHARP DROP / CIRCUIT: a ~−10% day is almost always news or a corporate
+    // action the chart can't see — never a "buy the dip". Gate it everywhere.
+    const todayPct = a?.metrics?.todayChangePct;
+    if (todayPct != null && todayPct <= -7) {
+      warnings.push({ severity: 'high', type: 'Sharp drop', text: `Down ${Math.abs(todayPct).toFixed(1)}% today${todayPct <= -9.5 ? ' (at/near the −10% lower circuit — may be frozen)' : ''} — likely news/corporate action. Find out why before any buy.` });
+    }
     return warnings;
   }, [hasBridge]);
 
@@ -424,6 +436,48 @@ export function MarketProvider({ children }) {
     oppScanningRef.current = false;
   }, [getRegime, getAnalysis, realWorldWarnings]);
 
+  // --- Uptrend Alerts scan: which shares are ENTERING an uptrend vs already IN
+  //     one, each with target + stop. In-app panel only (no desktop
+  //     notification). State persists across tab switches. ---
+  const [uptrend, setUptrend] = useState({ starting: [], confirmed: [], scannedAt: null, scanning: false, progress: 0 });
+  const uptrendScanningRef = useRef(false);
+
+  const runUptrendScan = useCallback(async () => {
+    if (uptrendScanningRef.current) return;
+    uptrendScanningRef.current = true;
+    setUptrend((u) => ({ ...u, scanning: true, progress: 0, starting: [], confirmed: [] }));
+
+    const equity = rowsRef.current.filter((r) => !r.isDebt && r.current != null && (r.volume || 0) > 0);
+    const candidates = [...equity].sort((a, b) => (b.volume || 0) - (a.volume || 0)).slice(0, OPP_SCAN_LIMIT);
+
+    const starting = [];
+    const confirmed = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const r = candidates[i];
+      // eslint-disable-next-line no-await-in-loop
+      const a = await getAnalysis(r.symbol);
+      setUptrend((u) => ({ ...u, progress: Math.round(((i + 1) / candidates.length) * 100) }));
+      if (!a || !a.ok) continue;
+      const st = uptrendState(a);
+      if (!st) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const warnings = await realWorldWarnings(r.symbol, a);
+      const risky = warnings.some((w) => w.severity === 'high');
+      if (risky) continue; // don't flag a rights-issue / de-listing stock as an uptrend
+      const item = {
+        symbol: r.symbol, name: r.name, changePct: r.changePct, price: a.price,
+        state: st, levels: a.levels || null, stageLabel: a.stage?.label || '',
+        rs: a.relativeStrength?.label || '', conviction: a.conviction,
+      };
+      if (st.phase === 'confirmed') confirmed.push(item); else starting.push(item);
+      const sortFn = (x, y) => (y.state.score || 0) - (x.state.score || 0);
+      setUptrend((u) => ({ ...u, starting: [...starting].sort(sortFn), confirmed: [...confirmed].sort(sortFn) }));
+    }
+    const sortFn = (x, y) => (y.state.score || 0) - (x.state.score || 0);
+    setUptrend({ starting: starting.sort(sortFn), confirmed: confirmed.sort(sortFn), scanning: false, progress: 100, scannedAt: Date.now() });
+    uptrendScanningRef.current = false;
+  }, [getAnalysis, realWorldWarnings]);
+
   // Load the regime once for the banner even before the first scan.
   useEffect(() => {
     if (!hasBridge) return;
@@ -514,7 +568,7 @@ export function MarketProvider({ children }) {
 
     const fired = [];
     for (const h of enriched) {
-      if (!h.tape || !(h.tape.bias === 'buy' || (h.tape.buyPct != null && h.tape.buyPct >= 55))) continue; // large buyers in control
+      if (!h.tape || !(h.tape.bias === 'buy' || (h.tape.buyPct != null && h.tape.buyPct >= 52))) continue; // buyers in control
       const lastA = radarAlertedRef.current.get(h.symbol) || 0;
       if (now - lastA > 5 * 60 * 1000) {
         radarAlertedRef.current.set(h.symbol, now);
@@ -556,7 +610,7 @@ export function MarketProvider({ children }) {
         const liquid = r.volume >= 50000;
         // Interval must trade real money (Rs 2.5L+) — normalises across price levels
         // better than a flat share count (a Rs 3 stock vs a Rs 500 stock).
-        if (status.open && dPct >= 0.3 && surge >= 2.5 && (vDelta * r.current) >= 250000 && nearHigh && liquid) {
+        if (status.open && dPct >= 0.25 && surge >= 2 && (vDelta * r.current) >= 150000 && nearHigh && liquid) {
           candidates.push({ symbol: r.symbol, name: r.name, price: r.current, dPct, surge, changePct: r.changePct, vDelta, at: now });
         }
         hist.push(vDelta); if (hist.length > 5) hist.shift();
@@ -734,6 +788,12 @@ export function MarketProvider({ children }) {
   // whether the calls actually make money — nothing real is bought or sold.
   const PAPER_MAX_POS = 3;
   const PAPER_ENTRY_FRACTION = 0.4; // of equity per new position
+  // QUALITY-OVER-QUANTITY: the user wants fewer, higher-conviction trades
+  // (2–4 good ones a day, not 10 churned). The agent takes at most ONE new
+  // position per scan and caps NEW entries per day — only A+ confluence setups
+  // clear the gate (see the entry block). Honesty: no system is ~80% accurate;
+  // being selective is what lifts the win rate and stops the loss bleed.
+  const MAX_ENTRIES_PER_DAY = 4;
   // Intraday smart-exit params (locks profit on a pullback from the session high):
   // Professional risk-reward: CUT LOSSES SHORT, LET WINNERS RUN. Losses are
   // capped tight (-1.0%); winners ride a trailing stop so the average win is
@@ -751,9 +811,15 @@ export function MarketProvider({ children }) {
   }, []);
   const startPaper = useCallback((capital, mode = 'intraday') => {
     const cap = Number(capital) > 0 ? Number(capital) : 5000;
-    persistPaper({ startCapital: cap, cash: cap, mode, positions: [], closed: [], startedAt: Date.now(), lastEntryScanAt: 0 });
+    persistPaper({ startCapital: cap, cash: cap, mode, positions: [], closed: [], startedAt: Date.now(), lastEntryScanAt: 0, priority: [] });
   }, [persistPaper]);
   const resetPaper = useCallback(() => persistPaper(null), [persistPaper]);
+  // The user's own "check these FIRST" stocks for the paper agent.
+  const setPaperPriority = useCallback((symbols) => {
+    const p = paperRef.current; if (!p) return;
+    const clean = Array.from(new Set((symbols || []).map((s) => String(s).toUpperCase().trim()).filter(Boolean)));
+    persistPaper({ ...p, priority: clean });
+  }, [persistPaper]);
 
   const paperNotify = (title, body) => {
     if (settingsRef.current.desktopNotifications && hasBridge) window.psx.notify(title, body);
@@ -805,7 +871,7 @@ export function MarketProvider({ children }) {
           const gainPct = ((px - pos.entry) / pos.entry) * 100;
           const drawFromHigh = high > 0 ? ((high - px) / high) * 100 : 0;
           const heldMin = (Date.now() - pos.openedAt) / 60000;
-          if (px <= pos.entry * (1 - ID_HARD_STOP)) { sell(pos, px, 'hard stop'); continue; }
+          if (pos.stop != null ? px <= pos.stop : px <= pos.entry * (1 - ID_HARD_STOP)) { sell(pos, px, 'hard stop'); continue; }
           // Fast profit-taking — don't get greedy: bank a clean +2% immediately.
           if (gainPct >= ID_QUICK_TP) { sell(pos, px, `quick profit (+${gainPct.toFixed(1)}%)`); continue; }
           // ~1 hour held and in decent profit → bank it before it fades.
@@ -841,62 +907,119 @@ export function MarketProvider({ children }) {
       const upN = rows.filter((r) => !r.isDebt && r.changePct > 0).length;
       const downN = rows.filter((r) => !r.isDebt && r.changePct < 0).length;
       const redMarket = (upN + downN) > 0 && downN / (upN + downN) >= 0.58;
+      // Daily discipline — learned from real data:
+      //  • don't RE-ENTER a stock that was stopped out today (no revenge on WTL ×5)
+      //  • STOP trading for the day after 4 losses or a −1.5% day (bad-day circuit breaker)
+      const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+      const todayClosed = (p.closed || []).filter((x) => x.exitAt >= startToday.getTime());
+      const todayLosses = todayClosed.filter((x) => x.pl < 0).length;
+      const todayRealized = todayClosed.reduce((s, x) => s + x.pl, 0);
+      const stoppedToday = new Set(todayClosed.filter((x) => x.pl < 0).map((x) => x.symbol));
+      // Bad-day circuit breaker — stop sooner (3 losses or a -1.5% day).
+      const dailyStop = intraday && (todayLosses >= 3 || todayRealized <= -0.015 * p.startCapital);
+      // Fewer, better trades: cap NEW intraday entries per day (today's closed +
+      // currently open are all same-day for intraday).
+      const entriesToday = intraday ? (todayClosed.length + open.length) : 0;
+      const hitDailyEntryCap = intraday && entriesToday >= MAX_ENTRIES_PER_DAY;
       let lastScan = p.lastEntryScanAt || 0;
-      const scanGap = intraday ? 2 * 60 * 1000 : 3 * 60 * 1000;
+      const scanGap = intraday ? 3 * 60 * 1000 : 3 * 60 * 1000; // intraday: 3-min gap (was 2) — less churn
       // Don't open NEW intraday positions in the last 45 min of the session —
       // they'd just get force-closed flat at the bell (the "4 baje open kiya" case).
       const tooLateIntraday = intraday && mkt.minsToClose != null && mkt.minsToClose < 45;
-      const canEnter = open.length < PAPER_MAX_POS && Date.now() - lastScan > scanGap && (!intraday || marketOpen) && !redMarket && !tooLateIntraday;
+      const canEnter = open.length < PAPER_MAX_POS && Date.now() - lastScan > scanGap && (!intraday || marketOpen) && !redMarket && !tooLateIntraday && !dailyStop && !hitDailyEntryCap;
       if (canEnter) {
         lastScan = Date.now();
         const held = new Set(open.map((x) => x.symbol));
-        let cands;
-        if (intraday) {
-          // Momentum entries: rising today but NOT already over-extended / at
-          // circuit (those are illiquid and stuck — can't actually sell), near the
-          // day's high, and LIQUID (real rupee turnover) so it picks quality names
-          // like PPL/LUCK — not tiny pumped scrips. Ranked by liquidity.
-          cands = [...rows].filter((r) => !r.isDebt && r.current > 0 && !held.has(r.symbol)
-            && r.changePct != null && r.changePct >= 0.5 && r.changePct <= 6           // fresh move, not maxed/circuit
-            && r.high != null && r.current >= r.high * 0.985                            // pushing the day high
-            && (r.volume || 0) >= 100000 && (r.volume * r.current) >= 10000000)         // Rs 10M+ traded = tradeable
-            .sort((a, b) => (b.volume * b.current) - (a.volume * a.current)).slice(0, 18);
-        } else {
-          cands = [...rows].filter((r) => !r.isDebt && r.current > 0 && (r.volume || 0) >= 50000 && !held.has(r.symbol))
-            .sort((a, b) => (b.volume || 0) - (a.volume || 0)).slice(0, 30);
-        }
-        const picks = [];
-        for (const r of cands) {
-          // eslint-disable-next-line no-await-in-loop
-          const a = await getAnalysis(r.symbol).catch(() => null);
-          if (!a || !a.ok) continue;
-          // eslint-disable-next-line no-await-in-loop
-          const warnings = await realWorldWarnings(r.symbol, a);
-          if (warnings.some((w) => w.severity === 'high')) continue;
-          if (intraday) {
-            if (a.stage?.stage === 4) continue;                 // skip clear downtrends
-            if (a.tape && a.tape.bias === 'sell') continue;     // skip if already being distributed
-            // TRADE THE LEADERS: only an uptrend leader — a confirmed Stage-2
-            // up-trend OR a stock outperforming the KSE-100 (relative strength).
-            // Weak laggards (basing/lagging) are skipped even if they ticked up.
-            const outperforming = /Outperforming/.test(a.relativeStrength?.label || '');
-            const stage2 = a.stage?.stage === 2;
-            if (!stage2 && !outperforming) continue;
-            const turnover = r.volume * r.current;
-            // Rank true leaders first: liquidity × (Stage-2 + relative-strength + conviction) boosts.
-            const leaderScore = turnover * (1 + (stage2 ? 0.6 : 0) + (outperforming ? 0.6 : 0) + Math.max(0, a.bullishProbability - 50) / 100);
-            const tags = [stage2 ? 'Stage-2 uptrend' : null, outperforming ? 'leader (beats KSE-100)' : null].filter(Boolean).join(' · ');
-            picks.push({ r, a, score: leaderScore, reason: `${tags} · +${r.changePct.toFixed(1)}% today, near day high, Rs ${(turnover / 1e6).toFixed(0)}M traded${a.tape ? `, tape ${a.tape.buyPct}% buy` : ''}` });
-          } else {
-            if (!a.levels) continue;
-            const sig = buyTurnSignal(a);
-            if (!sig.ok) continue;
-            picks.push({ r, a, score: a.conviction, reason: sig.reasons[0] });
+        const notBlocked = (r) => r && !r.isDebt && r.current != null && !held.has(r.symbol) && !stoppedToday.has(r.symbol);
+
+        // Evaluate a list of rows through the SAME gate; returns qualifying picks.
+        // `isPriority` only tags the reason + relaxes the structural pre-filter
+        // (the A+ quality gate is identical either way).
+        const collectPicks = async (candRows, isPriority) => {
+          const out = [];
+          for (const r of candRows) {
+            // eslint-disable-next-line no-await-in-loop
+            const a = await getAnalysis(r.symbol).catch(() => null);
+            if (!a || !a.ok) continue;
+            // eslint-disable-next-line no-await-in-loop
+            const warnings = await realWorldWarnings(r.symbol, a);
+            if (warnings.some((w) => w.severity === 'high')) continue;
+            if (intraday) {
+              // --- A+ CONFLUENCE GATE — fewer, higher-quality trades ---
+              // MANDATORY: a confirmed Stage-2 up-trend, holding at/above value
+              // (VWAP), not being distributed on the tape, NOT an overbought top.
+              if (a.stage?.stage !== 2) continue;
+              if (a.tape && a.tape.bias === 'sell') continue;
+              const vwap = a.metrics?.vwap;
+              const aboveValue = vwap != null ? (r.current >= vwap * 0.998) : (r.open != null ? r.current >= r.open : true);
+              if (!aboveValue) continue;
+              const rsi = a.metrics?.rsi;
+              if (rsi != null && rsi >= 75) continue;
+              const buyPct = a.tape?.buyPct;
+              if (buyPct != null && buyPct < 50) continue;
+              // CONFLUENCE: ≥ 2 independent confirmations beyond up-trend + value.
+              const outperforming = /Outperforming/.test(a.relativeStrength?.label || '');
+              const checks = {
+                leader: outperforming,
+                strongBull: a.bullishProbability != null && a.bullishProbability >= 60,
+                conviction: (a.conviction ?? 0) >= 62,
+                bigBuyers: buyPct != null && buyPct >= 55,
+                healthyRsi: rsi != null && rsi >= 50 && rsi <= 70,
+                macdUp: a.metrics?.macd != null && a.metrics?.macdSignal != null && a.metrics.macd > a.metrics.macdSignal,
+              };
+              const confs = Object.values(checks).filter(Boolean).length;
+              if (confs < 2) continue;
+              const turnover = r.volume * r.current;
+              // Priority stocks get a scoring boost so a qualifying one always wins.
+              const leaderScore = turnover * (1 + confs * 0.25 + Math.max(0, (a.bullishProbability || 50) - 50) / 100) * (isPriority ? 100 : 1);
+              const tagList = [
+                'Stage-2 up-trend',
+                outperforming ? 'beats KSE-100' : null,
+                checks.strongBull ? `${a.bullishProbability}% bull` : null,
+                checks.bigBuyers ? `tape ${buyPct}% buy` : null,
+                checks.macdUp ? 'MACD up' : null,
+              ].filter(Boolean).join(' · ');
+              out.push({ r, a, score: leaderScore, isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}A+ setup (${confs + 2} confirmations) · ${tagList} · near value${vwap != null ? ` (VWAP ${Math.round(vwap * 100) / 100})` : ''} · +${r.changePct.toFixed(1)}% today` });
+            } else {
+              if (!a.levels) continue;
+              const sig = buyTurnSignal(a);
+              if (!sig.ok) continue;
+              out.push({ r, a, score: a.conviction * (isPriority ? 100 : 1), isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}${sig.reasons[0]}` });
+            }
           }
+          return out;
+        };
+
+        // Broad-market candidate pool (outside stocks).
+        const broadCands = intraday
+          // DIP ENTRY (not chasing the high): a green-on-day leader that pulled
+          // back from its high and is turning up off the low — buy near value.
+          // Price ≥ Rs 10, real turnover, not stopped out today.
+          ? [...rows].filter((r) => notBlocked(r) && r.current >= 10
+              && r.changePct != null && r.changePct >= 0.2 && r.changePct <= 4
+              && r.high != null && r.low != null && r.current <= r.high * 0.99
+              && r.current >= r.low * 1.003
+              && (r.volume || 0) >= 100000 && (r.volume * r.current) >= 10000000)
+            .sort((a, b) => (b.volume * b.current) - (a.volume * a.current)).slice(0, 20)
+          : [...rows].filter((r) => notBlocked(r) && r.current > 0 && (r.volume || 0) >= 50000)
+            .sort((a, b) => (b.volume || 0) - (a.volume || 0)).slice(0, 30);
+
+        // PRIORITY FIRST: look at the user's OWN stocks (lighter structural
+        // filter, same A+ quality gate). Only if NONE qualify, go to the market.
+        const priorityList = (p.priority || []).map((s) => String(s).toUpperCase());
+        let picks = [];
+        if (priorityList.length) {
+          const prRows = priorityList.map((s) => rows.find((r) => r.symbol === s))
+            .filter((r) => notBlocked(r) && (!intraday || r.current >= 10));
+          picks = await collectPicks(prRows, true);
         }
+        if (!picks.length) picks = await collectPicks(broadCands, false);
         picks.sort((x, y) => y.score - x.score);
         const equity = cash + open.reduce((s, x) => s + (priceOf(x.symbol) || x.entry) * x.qty, 0);
-        for (const pick of picks) {
+        // Intraday: take only the SINGLE best A+ setup per scan (no piling into
+        // several correlated names at once). Swing can fill remaining slots.
+        const toOpen = intraday ? picks.slice(0, 1) : picks;
+        for (const pick of toOpen) {
           if (open.length >= PAPER_MAX_POS) break;
           const price = pick.r.current;
           const budget = Math.min(cash, equity * PAPER_ENTRY_FRACTION);
@@ -904,7 +1027,15 @@ export function MarketProvider({ children }) {
           const qty = Math.floor(budget / price); // WHOLE shares — PSX has no fractional shares
           if (qty <= 0 || qty * price > cash) continue;
           cash -= qty * price;
-          const stop = intraday ? Math.round(price * (1 - ID_HARD_STOP) * 100) / 100 : pick.a.levels.stopLoss;
+          // Intraday stop placed at STRUCTURE (just below VWAP) rather than a flat
+          // −1% that noise trips — but risk capped at ~1.5%. Fewer whipsaw stops.
+          let stop;
+          if (intraday) {
+            const vwap = pick.a.metrics?.vwap;
+            const vwapStop = (vwap != null && vwap < price) ? vwap * 0.997 : null;
+            const riskCap = price * (1 - 0.015);
+            stop = Math.round((vwapStop != null ? Math.max(vwapStop, riskCap) : price * (1 - ID_HARD_STOP)) * 100) / 100;
+          } else stop = pick.a.levels.stopLoss;
           const target = intraday ? null : (pick.a.levels.targets?.[0]?.price ?? null);
           open.push({ id: `${pick.r.symbol}-${Date.now()}`, symbol: pick.r.symbol, name: pick.r.name, qty, entry: price, high: price, stop, target, openedAt: Date.now(), reason: pick.reason });
           changed = true;
@@ -936,6 +1067,30 @@ export function MarketProvider({ children }) {
   const getPayouts = useCallback(async (sym) => {
     if (!hasBridge) return { ok: false };
     return window.psx.getPayouts(sym);
+  }, []);
+
+  // --- Community Buzz: Investify discussion (primary) + TradingView ideas ---
+  // View-only aggregation of OTHER PEOPLE'S opinions. Cached 10 min per symbol.
+  const buzzCache = useRef(new Map());
+  const getBuzz = useCallback(async (sym) => {
+    if (!hasBridge) return { ok: false, error: 'Buzz is only available in the desktop app.' };
+    const key = String(sym || '').toUpperCase();
+    const hit = buzzCache.current.get(key);
+    if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.res;
+
+    const unwrap = (r) => (r && r.data ? r.data : r) || {};
+    const [inv, tv] = await Promise.all([
+      window.psx.getInvestifyPosts ? window.psx.getInvestifyPosts(key).then(unwrap).catch((e) => ({ error: e?.message })) : Promise.resolve({}),
+      window.psx.getTradingViewIdeas ? window.psx.getTradingViewIdeas(key).then(unwrap).catch((e) => ({ error: e?.message })) : Promise.resolve({}),
+    ]);
+    const res = {
+      ok: true,
+      symbol: key,
+      investify: { posts: inv.posts || [], sourceUrl: inv.sourceUrl, error: inv.error || null },
+      tradingview: { ideas: tv.ideas || [], sourceUrl: tv.sourceUrl, error: tv.error || null },
+    };
+    buzzCache.current.set(key, { at: Date.now(), res });
+    return res;
   }, []);
 
   // --- Upcoming Dividends: scan liquid + watchlist payouts, compute eligibility ---
@@ -984,16 +1139,17 @@ export function MarketProvider({ children }) {
     rows, equityRows, fetchedAt, error, loading, hasBridge,
     watchlist, toggleWatch, settings, updateSettings,
     alerts, addAlert, removeAlert, rearmAlert,
-    getAnalysis, getAnnouncements, getPayouts, getRegime, getIndexQuote, refresh,
+    getAnalysis, getAnnouncements, getPayouts, getBuzz, getRegime, getIndexQuote, refresh,
     dividends, runDividendScan,
     opportunities, runOpportunityScan,
+    uptrend, runUptrendScan,
     radar, radarLog, radarMode, setRadarMode,
     nextDay, runNextDayScan,
     planner, runPlannerScan,
     buySignals, runBuySignalScan,
     journal, addTrade, closeTrade, deleteTrade,
     holdings, addHolding, removeLot, removeHolding, setHoldingStop,
-    paper, startPaper, resetPaper,
+    paper, startPaper, resetPaper, setPaperPriority,
   };
 
   return <MarketContext.Provider value={value}>{children}</MarketContext.Provider>;

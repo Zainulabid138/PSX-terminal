@@ -161,28 +161,83 @@ export function buyTurnSignal(a) {
 }
 
 /**
+ * uptrendState — classifies a stock's uptrend status for the "Uptrend Alerts"
+ * panel, so the user sees which shares are ENTERING an uptrend vs already IN one.
+ *   • 'confirmed' = Stage 2 (advancing/markup) — the uptrend is already running.
+ *   • 'starting'  = momentum just turned up near value (dip-turn or EMA cross) —
+ *     about to enter an uptrend; earlier entry, slightly lower confidence.
+ * Stage 4 (downtrend) is never an uptrend alert. Returns null if neither fits.
+ */
+export function uptrendState(a) {
+  if (!a || !a.ok) return null;
+  const m = a.metrics || {};
+  const stage = a.stage?.stage;
+  if (stage === 4) return null; // downtrend — not an uptrend
+  const price = a.price;
+  const bull = a.bullishProbability || 0;
+  const emaUp = m.ema20 != null && m.ema50 != null && price > m.ema20 && m.ema20 >= m.ema50;
+  const macdUp = m.macd != null && m.macdSignal != null && m.macd > m.macdSignal;
+
+  // CONFIRMED — Stage 2 markup: the uptrend is already in progress.
+  if (stage === 2 && bull >= 55) {
+    return { phase: 'confirmed', score: a.conviction || bull, label: 'In uptrend', note: a.stage?.label || 'Stage 2 — Advancing' };
+  }
+  // STARTING — the turn just happened (dip-turn buy, or short EMAs crossing up
+  // with positive momentum) but Stage 2 is not yet confirmed.
+  const turn = buyTurnSignal(a);
+  if (stage !== 2 && bull >= 52 && (turn.ok || (emaUp && macdUp))) {
+    return {
+      phase: 'starting',
+      score: Math.max(0, (a.conviction || bull) - 6),
+      label: 'Turning up',
+      note: turn.ok ? (turn.reasons[0] || 'Buy-the-dip turn') : 'Momentum crossing up near value',
+    };
+  }
+  return null;
+}
+
+/**
  * Portfolio holding advice — given the live analysis + your average cost, what
  * to do with a position you already hold: Hold / Add-on-dips / Trim / Reduce-Exit,
  * with a suggested stop and the reason. Honest and risk-first.
  */
 export function holdingStrategy(a, avgCost, price) {
   const plPct = avgCost > 0 ? ((price - avgCost) / avgCost) * 100 : 0;
-  if (!a || !a.ok) return { action: '—', tone: 'neutral', reason: 'Insufficient data from source.', stop: null, plPct };
+  if (!a || !a.ok) return { action: '—', tone: 'neutral', reason: 'Insufficient data from source.', stop: null, sell: null, plPct };
   const m = a.metrics || {};
-  const stop = a.levels?.stopLoss ?? (m.support != null ? Math.round(m.support * 0.99 * 100) / 100 : Math.round(price * 0.92 * 100) / 100);
+  const r2 = (x) => (x == null ? null : Math.round(x * 100) / 100);
+  const stop = a.levels?.stopLoss ?? (m.support != null ? r2(m.support * 0.99) : r2(price * 0.92));
   const st = a.stage?.stage;
+  const resistance = m.resistance;
+  const ema20 = m.ema20;
+  const t1 = a.levels?.targets?.[0]?.price;
+  const support = m.support;
+  const inProfit = price > avgCost;
 
   if (st === 4 || a.bullishProbability < 40) {
-    return { action: 'REDUCE / EXIT', tone: 'sell', stop, reason: `Stage-4 / bearish downtrend (${a.bullishProbability}% bullish). Odds favour more downside than a quick recovery. Cut it, or hold ONLY with a hard stop (~${stop}) and exit on any bounce. Do not average down.` };
+    // Realistic bounce level where sellers appear (resistance / 20-day) — NOT
+    // your cost. Be honest if that bounce is still below what you paid.
+    const bounce = r2(resistance ?? ema20 ?? price * 1.03);
+    const belowCost = avgCost > 0 && bounce < avgCost;
+    const text = belowCost
+      ? `Realistic bounce is only ~${bounce} — BELOW your cost (${r2(avgCost)}), so a loss is likely. Sell into that bounce to MINIMISE the loss; don't wait for ${r2(avgCost)} (it may not come back). A close below ${stop} = cut now. Do NOT average down.`
+      : `Sell into a bounce near ${bounce} (at/above your cost) — a chance to exit near break-even or better; don't dump at the bottom. Below ${stop} = cut now. Do NOT average down.`;
+    const sell = { level: bounce, kind: 'exit', text };
+    return { action: 'REDUCE / EXIT', tone: 'sell', stop, sell, reason: `Stage-4 / bearish downtrend (${a.bullishProbability}% bullish). Odds favour more downside than a quick recovery. ${inProfit ? 'You are in profit — bank it.' : 'Protect capital — reduce on strength, don’t hope-hold.'}` };
   }
   if (st === 2 && a.traderCallTone === 'buy') {
-    const t = a.levels?.targets?.[0]?.price;
-    return { action: 'HOLD / add on dips', tone: 'buy', stop, reason: `Stage-2 uptrend (${a.bullishProbability}% bullish). Ride it — trail your stop up (~${stop})${t ? `, book partial near ${t}` : ''}. Add only on dips to support, not by chasing.` };
+    const lvl = r2(t1 ?? resistance);
+    const sell = lvl ? { level: lvl, kind: 'book', text: `Book partial near ${lvl} (take some profit); let the rest ride with a trailing stop (~${stop}). Sell all only if it closes below ${stop}.` } : null;
+    return { action: 'HOLD / add on dips', tone: 'buy', stop, sell, reason: `Stage-2 uptrend (${a.bullishProbability}% bullish). Ride it — trail your stop up (~${stop}). Add only on dips to support, not by chasing.` };
   }
   if (st === 3) {
-    return { action: 'HOLD — trail stop, no add', tone: 'neutral', stop, reason: `Stage-3 (topping) — mature uptrend, higher risk. Hold with a tighter trailing stop (~${stop}); do NOT add here; book partial into strength.` };
+    const lvl = r2(resistance ?? t1);
+    const sell = lvl ? { level: lvl, kind: 'book', text: `Book into strength near ${lvl}; trail a tighter stop (~${stop}). A close below ${stop} = exit the rest.` } : { level: stop, kind: 'book', text: `Book into strength; exit the rest on a close below ${stop}.` };
+    return { action: 'HOLD — trail stop, no add', tone: 'neutral', stop, sell, reason: `Stage-3 (topping) — mature uptrend, higher risk. Hold with a tighter trailing stop (~${stop}); do NOT add here.` };
   }
-  return { action: 'HOLD — watch', tone: 'neutral', stop, reason: `Mixed / no clear edge (${a.bullishProbability}% bullish). Hold with a stop (~${stop}); reduce if it closes below support.` };
+  const lvl = r2(resistance);
+  const sell = lvl ? { level: lvl, kind: 'trim', text: `Trim near ${lvl} (resistance); reduce if it closes below support (${r2(support) ?? stop}). Full stop ~${stop}.` } : { level: stop, kind: 'trim', text: `No clear upside level — reduce if it closes below support (${r2(support) ?? stop}).` };
+  return { action: 'HOLD — watch', tone: 'neutral', stop, sell, reason: `Mixed / no clear edge (${a.bullishProbability}% bullish). Hold with a stop (~${stop}); reduce if it closes below support.` };
 }
 
 /** Plain market-strategy stance for the chosen horizon, from the KSE-100 regime. */

@@ -201,6 +201,12 @@ export default function Portfolio({ onSelect }) {
             </span>
             {r.adv.stop != null && <span className="muted">Suggested stop: {fmtPrice(r.adv.stop)}</span>}
           </div>
+          {r.adv.sell && r.adv.sell.level != null && (
+            <div className={`pf-sell pf-sell--${r.adv.tone}`}>
+              <span className="pf-sell__lbl">📤 {r.adv.sell.kind === 'exit' ? 'Exit near' : r.adv.sell.kind === 'trim' ? 'Trim near' : 'Book near'}: <b>{fmtPrice(r.adv.sell.level)}</b></span>
+              <span className="muted">{r.adv.sell.text}</span>
+            </div>
+          )}
           <div className="pf-advice">{busy && !analyses[r.symbol] ? 'Analysing…' : r.adv.reason}</div>
           <div className="pf-stop">
             <span className="pf-stop__lbl">🔔 Alert stop</span>

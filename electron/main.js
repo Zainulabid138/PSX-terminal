@@ -12,6 +12,7 @@ const { app, BrowserWindow, ipcMain, Notification, shell, powerSaveBlocker } = r
 const path = require('path');
 const psx = require('./psxService');
 const store = require('./store');
+const ai = require('./aiService');
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 
@@ -78,6 +79,11 @@ ipcMain.handle('psx:eod', wrap((symbol) => psx.getEod(symbol)));
 ipcMain.handle('psx:intraday', wrap((symbol) => psx.getIntraday(symbol)));
 ipcMain.handle('psx:announcements', wrap((opts) => psx.getAnnouncements(opts || {})));
 ipcMain.handle('psx:payouts', wrap((symbol) => psx.getPayouts(symbol)));
+ipcMain.handle('psx:tv-ideas', wrap((symbol) => psx.getTradingViewIdeas(symbol)));
+ipcMain.handle('psx:investify', wrap((symbol) => psx.getInvestifyPosts(symbol)));
+
+// Optional Claude AI assistant (only used when the user sets their own API key).
+ipcMain.handle('ai:ask', wrap((payload) => ai.askClaude(payload || {})));
 
 // ---------------------------------------------------------------------------
 // IPC: persistence
@@ -101,6 +107,12 @@ ipcMain.handle('app:notify', wrap(async ({ title, body }) => {
   if (Notification.isSupported()) {
     new Notification({ title: title || 'PSX Terminal', body: body || '' }).show();
   }
+  return true;
+}));
+
+// Open an external (https) link in the user's default browser.
+ipcMain.handle('app:open-external', wrap(async (url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) await shell.openExternal(url);
   return true;
 }));
 

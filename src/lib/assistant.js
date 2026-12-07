@@ -47,6 +47,10 @@ const BUYQ = /should i buy|would i buy|buy this|worth buying|is it (good|worth)|
 const BARE = /^(buy|sell|stop|stop ?loss|target|targets?|entry|kahan lein|kahan le|kya karun|kya karoon)\??$/;
 // Questions about a specific level of the current stock.
 const FOCUS = /\b(stop ?loss|stop|targets?|entry|buy ?range|risk ?reward|r:r|kahan|kitne|kitna)\b/;
+// "At what price should I buy?" — kis price / kitne me / kahan se / buy price.
+const BUYPRICE = /kis (price|rate|bhao|bhaw|dam|level|point)|kitne (me|mein|ka|pe|par)|kahan (se|pe|par)? ?(le|khar|khareed)|buy price|entry price|price (pe|par|pr|me|mein)\b|is (price|rate|dam|bhao)|kitne ?pe/;
+// "It's bullish but you say avoid — why?" — the contradiction question.
+const WHYAVOID = /avoid (kyun|q|kiu|q bol)|kyun avoid|mana kyun|kyun mana|bullish.*(avoid|mana|q|kyun)|why avoid|downtrend.*(kyun|q)|q (bol|keh|kah) rha|sell q|avoid q/;
 
 /**
  * Answer a question.
@@ -80,13 +84,17 @@ export async function answer(text, ctx) {
 
   // Specific symbol guidance — explicit symbol, OR a follow-up about the last one.
   let sym = findSymbol(q, ctx.knownSymbols);
-  const isFollowup = !sym && ctx.lastSymbol && (FOLLOWUP.test(lower) || BUYQ.test(lower) || BARE.test(lower) || FOCUS.test(lower));
+  const isFollowup = !sym && ctx.lastSymbol && (FOLLOWUP.test(lower) || BUYQ.test(lower) || BARE.test(lower) || FOCUS.test(lower) || BUYPRICE.test(lower) || WHYAVOID.test(lower));
   if (isFollowup) sym = ctx.lastSymbol;
 
   if (sym) {
     const a = await ctx.getAnalysis(sym);
     if (!a) return { kind: 'text', text: `Data unavailable from source for ${sym}.` };
     if (!a.ok) return { kind: 'text', text: `${sym}: ${a.message}${a.detail ? ` — ${a.detail}` : ''}` };
+    // "Bullish hai to avoid kyun?" — explain the contradiction first.
+    if (WHYAVOID.test(lower)) return { kind: 'analysis', symbol: sym, text: whyAvoidAnswer(sym, a), analysis: a };
+    // "Kis price pe khareedun?" — the exact entry question.
+    if (BUYPRICE.test(lower)) return { kind: 'analysis', symbol: sym, text: buyPriceAnswer(sym, a), analysis: a };
     // For a direct yes/no buy question, lead with a plain verdict.
     const prefix = (BUYQ.test(lower) || BARE.test(lower)) ? `Short answer for ${sym}: ${directVerdict(a)}\n\n` : '';
     return { kind: 'analysis', symbol: sym, text: prefix + guideForSymbol(sym, a), analysis: a };
@@ -109,6 +117,89 @@ function directVerdict(a) {
   if (/Accumulate/.test(call)) return 'You can accumulate — but only on dips inside the buy range below; do not chase.';
   if (/Watch/.test(call)) return 'Not yet — wait for the trigger. Buy only if price reaches the buy range below.';
   return 'No clear edge right now — better to wait than to force a trade.';
+}
+
+/** Round helper for inline prices (no external formatter in this pure module). */
+function n(x) { return x == null || Number.isNaN(x) ? '—' : (Math.round(x * 100) / 100).toString(); }
+
+/**
+ * "Yeh bullish dikh raha hai to AVOID kyun bol rahe ho?" — the single most
+ * common confusion. Explains that bullishProbability is a short-term lean, while
+ * the trade verdict is gated on the structural STAGE. Grounded in real numbers.
+ */
+function whyAvoidAnswer(sym, a) {
+  const bull = a.bullishProbability;
+  const bear = a.bearishProbability;
+  const price = a.price;
+  const ema200 = a.metrics?.ema200;
+  const stage = a.stage?.stage;
+  const avoid = a.traderCallTone === 'sell' || stage === 4 || !a.levels;
+
+  const L = [];
+  if (!avoid) {
+    // It's actually not an avoid — reassure and point to the plan.
+    L.push(`${sym} ko main AVOID nahi keh raha — verdict hai: ${a.traderCall || a.finalRecommendation}.`);
+    L.push(`Bullish ${bull}% ka matlab short-term jhukaav upar hai, aur stage bhi theek hai (${a.stage?.label || '—'}).`);
+    if (a.levels) L.push(`Plan ke liye "kis price pe khareedun ${sym}" pooch lo.`);
+    return L.join('\n');
+  }
+
+  L.push(`Achha sawaal. ${sym} me do alag cheezein mix ho rahi hain — inko alag samjho:`);
+  L.push('');
+  L.push(`1) Bullish ${bull}% = sirf SHORT-TERM jhukaav (aaj/is hafte ka momentum). 50 neutral hota hai, to ${bull}% koi strong buy signal nahi — bas "agar bounce aaya to" wali baat.`);
+  L.push('');
+  const below = ema200 != null && price != null ? `Rs ${n(price)} apni 200-day line (Rs ${n(ema200)}) ke ${price < ema200 ? 'NEECHE' : 'aas-paas'}` : 'apni key moving averages ke neeche';
+  L.push(`2) Bada picture = ${a.stage?.label || 'down-trend'} 📉. Price ${below} hai — yani structurally girawat me hai.`);
+  L.push('');
+  L.push(`Down-trend me bounces aksar fail hote hain ("sasta aur sasta ho jata hai"). Isliye ek chhote ${bull}% bounce ke liye poore down-trend ka risk lena baat nahi banti — main yahan buyer nahi.`);
+  L.push('');
+  if (ema200 != null) L.push(`✅ Yeh tab asal buy-candidate banega jab price Rs ${n(ema200)} (200-day) ke UPAR volume ke saath band ho — tab down-trend tootega. Tab tak har bounce bechne walon ka mauka hai.`);
+  L.push('');
+  L.push(`(Bull ${bull}% vs Bear ${bear}% sirf do scenario ki odds hain — recommendation nahi. App jaan-boojh kar down-trend me long plan nahi deti — yeh discipline hai, taaki aap girte stock me na phanso.)`);
+  return L.join('\n');
+}
+
+/**
+ * "Is share ko kis price pe khareedun?" — the exact entry question.
+ * Gives the real buy zone when a long setup exists, or honestly says there is
+ * no buy price now (with the condition that would change that).
+ */
+function buyPriceAnswer(sym, a) {
+  const L = [];
+  if (a.levels) {
+    const p = a.levels;
+    const actionable = a.setupValid && a.stage?.stage === 2;
+    L.push(`${sym} — kharidne ka plan:`);
+    L.push('');
+    L.push(`🟢 Buy range: Rs ${p.buyZone[0]} – ${p.buyZone[1]}  (${p.basis})`);
+    L.push(`🛑 Stop loss: Rs ${p.stopLoss}  (idhar toote to nikal jao — ${p.stopBasis})`);
+    if (p.targets?.[0]) L.push(`🎯 Pehla target: Rs ${p.targets[0].price}  (${p.targets[0].source})`);
+    if (p.riskReward) L.push(`⚖️ Risk:Reward ≈ ${p.riskReward} : 1`);
+    L.push('');
+    if (actionable) {
+      L.push(`Abhi actionable hai — buy range ke ANDAR entry lo, upar bhaag kar mat khareedo (chase nahi). Stop pakka rakho.`);
+    } else {
+      L.push(`⏳ Abhi bhaag kar mat lo — sirf jab price buy range (Rs ${p.buyZone[0]}–${p.buyZone[1]}) me aaye tabhi entry. Us se upar lena risky hai.`);
+    }
+    L.push('');
+    L.push(`Position itni hi rakho ke stop lage to loss bardaasht ho. (Yeh advice nahi, probability-based guidance hai.)`);
+    return L.join('\n');
+  }
+
+  // No long setup — be honest, give the condition.
+  const price = a.price;
+  const ema200 = a.metrics?.ema200;
+  L.push(`${sym} ko abhi koi price pe khareedne layak nahi — iska seedha jawab yeh hai. 🚫`);
+  L.push('');
+  L.push(`Wajah: ${a.noLevelsReason || a.stage?.label || 'yeh down-trend / Stage-4 me hai'}. App down-trend me long buy-plan nahi deti (girte stock me bounce aksar fail ho jaata hai).`);
+  L.push('');
+  if (ema200 != null) {
+    L.push(`✅ Buy tab consider karo jab price Rs ${n(ema200)} (200-day line) ke UPAR achi volume ke saath band ho — tab down-trend tootega aur app khud iske buy/stop/target de degi.`);
+    if (price != null) L.push(`Abhi Rs ${n(price)} us line ke ${price < ema200 ? 'neeche' : 'aas-paas'} hai, isliye intezaar behtar hai.`);
+  } else {
+    L.push(`✅ Jab tak trend upar na mude aur app actionable levels na de, intezaar karo — standing aside bhi ek disciplined faisla hai.`);
+  }
+  return L.join('\n');
 }
 
 /** Full trader-style guidance for one share, using regime + stage + setup + levels. */
