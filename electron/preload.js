@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('psx', {
   getIntraday: (symbol) => ipcRenderer.invoke('psx:intraday', symbol),
   getAnnouncements: (opts) => ipcRenderer.invoke('psx:announcements', opts),
   getPayouts: (symbol) => ipcRenderer.invoke('psx:payouts', symbol),
+  getFundamentals: (symbol) => ipcRenderer.invoke('psx:fundamentals', symbol),
   getTradingViewIdeas: (symbol) => ipcRenderer.invoke('psx:tv-ideas', symbol),
   getInvestifyPosts: (symbol) => ipcRenderer.invoke('psx:investify', symbol),
 

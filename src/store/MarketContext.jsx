@@ -4,6 +4,7 @@ import { vwapFromTicks } from '../lib/indicators.js';
 import { applyStrategy, marketRegime, horizonFit, buyTurnSignal, holdingStrategy, uptrendState } from '../lib/strategy.js';
 import { detectCorporateAction, tapeWarning } from '../lib/corporateAction.js';
 import { analyzeTape } from '../lib/tape.js';
+import { classifyTier } from '../lib/tiers.js';
 import { getMarketStatus } from '../utils/marketStatus.js';
 
 /**
@@ -477,6 +478,102 @@ export function MarketProvider({ children }) {
     setUptrend({ starting: starting.sort(sortFn), confirmed: confirmed.sort(sortFn), scanning: false, progress: 100, scannedAt: Date.now() });
     uptrendScanningRef.current = false;
   }, [getAnalysis, realWorldWarnings]);
+
+  // --- Pick Board: real-time, 3-TIER picks (Blue-chip / Mid / Penny kept
+  //     SEPARATE). For each tier it surfaces the best A-grade setups with a REAL
+  //     entry zone, target (from actual resistance structure), stop and R:R —
+  //     the stuff the trader executes himself. Targets come from a.levels
+  //     (computeTradeLevels), never a made-up number. State persists across tabs.
+  const [pickBoard, setPickBoard] = useState({ blue: [], mid: [], penny: [], scannedAt: null, scanning: false, progress: 0, regime: null });
+  const pickScanningRef = useRef(false);
+
+  const runPickBoard = useCallback(async () => {
+    if (pickScanningRef.current) return;
+    pickScanningRef.current = true;
+    const regime = await getRegime();
+    setPickBoard((p) => ({ ...p, scanning: true, progress: 0, blue: [], mid: [], penny: [], regime }));
+
+    const rows = rowsRef.current;
+    // Pre-filter each tier from the LIVE snapshot, then analyse only the most
+    // liquid, sanely-moving names (not crashing, not already parabolic).
+    const sane = (r) => r && r.current != null && (r.volume || 0) > 0 && !r.isETF
+      && r.changePct != null && r.changePct > -4 && r.changePct < 7;   // skip crash / circuit extremes
+    const buckets = { blue: [], mid: [], penny: [] };
+    for (const r of rows) {
+      if (!sane(r)) continue;
+      const t = classifyTier(r);
+      if (!t) continue;
+      buckets[t.key].push(r);
+    }
+    // Most liquid first; cap each tier so the scan stays responsive.
+    const CAP = { blue: 14, mid: 12, penny: 8 };
+    for (const k of Object.keys(buckets)) {
+      buckets[k] = buckets[k].sort((a, b) => ((b.volume || 0) * b.current) - ((a.volume || 0) * a.current)).slice(0, CAP[k]);
+    }
+    const order = ['blue', 'mid', 'penny'];
+    const total = order.reduce((s, k) => s + buckets[k].length, 0) || 1;
+    let done = 0;
+    const results = { blue: [], mid: [], penny: [] };
+
+    for (const key of order) {
+      for (const r of buckets[key]) {
+        // eslint-disable-next-line no-await-in-loop
+        const a = await getAnalysis(r.symbol).catch(() => null);
+        done += 1;
+        setPickBoard((p) => ({ ...p, progress: Math.round((done / total) * 100) }));
+        if (!a || !a.ok) continue;
+        // Must be a real long setup: not a down-trend, has structure-based levels
+        // (real target + stop + R:R), decent conviction, buyers not fleeing.
+        if (a.stage?.stage === 4) continue;
+        if (!a.levels || !a.levels.targets || !a.levels.targets.length) continue;
+        if ((a.conviction ?? 0) < 52) continue;
+        if (a.tape && a.tape.bias === 'sell') continue;
+        // eslint-disable-next-line no-await-in-loop
+        const warnings = await realWorldWarnings(r.symbol, a);
+        if (warnings.some((w) => w.severity === 'high')) continue;  // news/circuit red flag → drop
+
+        // Attach fundamentals (P/E + market cap) for the qualifying pick — the
+        // service caches 6h so this is cheap. Direct bridge call (not the memoised
+        // wrapper) to avoid a declaration-order dependency.
+        let pe = null, marketCap = null;
+        if (hasBridge && window.psx.getFundamentals) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            const fr = await window.psx.getFundamentals(r.symbol);
+            const fd = (fr && fr.data ? fr.data : fr) || {};
+            if (fd.ok) { pe = fd.pe; marketCap = fd.marketCap; }
+          } catch (e) { /* fundamentals optional */ }
+        }
+        const tgt = a.levels.targets[0]?.price;
+        const upsidePct = (tgt != null && a.price) ? ((tgt - a.price) / a.price) * 100 : null;
+        const tags = [
+          a.stage?.label || null,
+          /Outperforming/.test(a.relativeStrength?.label || '') ? 'Beats KSE-100' : null,
+          a.bullishProbability != null ? `${a.bullishProbability}% bull` : null,
+          a.tape?.buyPct != null ? `tape ${a.tape.buyPct}% buy` : null,
+        ].filter(Boolean);
+        results[key].push({
+          symbol: r.symbol, name: r.name, sectorName: r.sectorName, price: a.price,
+          changePct: r.changePct, tier: key,
+          levels: a.levels, conviction: a.conviction, bullishProbability: a.bullishProbability,
+          stageLabel: a.stage?.label || '', rs: a.relativeStrength?.label || '',
+          riskReward: a.levels.riskReward, upsidePct, tags,
+          traderCall: a.traderCall, warnings, pe, marketCap,
+        });
+        const sortFn = (x, y) => (y.conviction || 0) - (x.conviction || 0);
+        const snapshot = { ...results, blue: [...results.blue].sort(sortFn), mid: [...results.mid].sort(sortFn), penny: [...results.penny].sort(sortFn) };
+        setPickBoard((p) => ({ ...p, ...snapshot }));
+      }
+    }
+    const sortFn = (x, y) => (y.conviction || 0) - (x.conviction || 0);
+    setPickBoard({
+      blue: results.blue.sort(sortFn).slice(0, 6),
+      mid: results.mid.sort(sortFn).slice(0, 6),
+      penny: results.penny.sort(sortFn).slice(0, 5),
+      scanning: false, progress: 100, scannedAt: Date.now(), regime,
+    });
+    pickScanningRef.current = false;
+  }, [getRegime, getAnalysis, realWorldWarnings]);
 
   // Load the regime once for the banner even before the first scan.
   useEffect(() => {
@@ -991,17 +1088,21 @@ export function MarketProvider({ children }) {
         };
 
         // Broad-market candidate pool (outside stocks).
+        // TIER GATE — the paper bot now trades BLUE-CHIP + MID only (Tier 1–2).
+        // Penny / speculative (Tier 3: WTL, MDTL, CLVL …) are banned: real data
+        // showed they caused ~85% of the hard-stop losses. Keep the junk out.
+        const tradeableTier = (r) => { const t = classifyTier(r); return t && t.tier <= 2; };
         const broadCands = intraday
           // DIP ENTRY (not chasing the high): a green-on-day leader that pulled
           // back from its high and is turning up off the low — buy near value.
-          // Price ≥ Rs 10, real turnover, not stopped out today.
-          ? [...rows].filter((r) => notBlocked(r) && r.current >= 10
+          // Price ≥ Rs 10, real turnover, not stopped out today, Tier 1–2 only.
+          ? [...rows].filter((r) => notBlocked(r) && tradeableTier(r) && r.current >= 10
               && r.changePct != null && r.changePct >= 0.2 && r.changePct <= 4
               && r.high != null && r.low != null && r.current <= r.high * 0.99
               && r.current >= r.low * 1.003
               && (r.volume || 0) >= 100000 && (r.volume * r.current) >= 10000000)
             .sort((a, b) => (b.volume * b.current) - (a.volume * a.current)).slice(0, 20)
-          : [...rows].filter((r) => notBlocked(r) && r.current > 0 && (r.volume || 0) >= 50000)
+          : [...rows].filter((r) => notBlocked(r) && tradeableTier(r) && r.current > 0 && (r.volume || 0) >= 50000)
             .sort((a, b) => (b.volume || 0) - (a.volume || 0)).slice(0, 30);
 
         // PRIORITY FIRST: look at the user's OWN stocks (lighter structural
@@ -1093,6 +1194,25 @@ export function MarketProvider({ children }) {
     return res;
   }, []);
 
+  // Company fundamentals (P/E, market cap, free float, 52w range) from the PSX
+  // company page. The main-process service already caches 6h; this is a thin
+  // renderer wrapper. Returns { ok, pe, marketCap, ... } or { ok:false }.
+  const fundCache = useRef(new Map());
+  const getFundamentals = useCallback(async (sym) => {
+    const key = String(sym || '').toUpperCase();
+    if (!hasBridge || !window.psx.getFundamentals) return { ok: false, error: 'Fundamentals only available in the desktop app.' };
+    const hit = fundCache.current.get(key);
+    if (hit && Date.now() - hit.at < 6 * 60 * 60 * 1000) return hit.res;
+    try {
+      const r = await window.psx.getFundamentals(key);
+      const res = (r && r.data ? r.data : r) || { ok: false };
+      fundCache.current.set(key, { at: Date.now(), res });
+      return res;
+    } catch (e) {
+      return { ok: false, error: e?.message || 'Data unavailable from source.' };
+    }
+  }, []);
+
   // --- Upcoming Dividends: scan liquid + watchlist payouts, compute eligibility ---
   const [dividends, setDividends] = useState({ list: [], scanning: false, progress: 0, scannedAt: null });
   const dividendScanningRef = useRef(false);
@@ -1139,10 +1259,11 @@ export function MarketProvider({ children }) {
     rows, equityRows, fetchedAt, error, loading, hasBridge,
     watchlist, toggleWatch, settings, updateSettings,
     alerts, addAlert, removeAlert, rearmAlert,
-    getAnalysis, getAnnouncements, getPayouts, getBuzz, getRegime, getIndexQuote, refresh,
+    getAnalysis, getAnnouncements, getPayouts, getFundamentals, getBuzz, getRegime, getIndexQuote, refresh,
     dividends, runDividendScan,
     opportunities, runOpportunityScan,
     uptrend, runUptrendScan,
+    pickBoard, runPickBoard,
     radar, radarLog, radarMode, setRadarMode,
     nextDay, runNextDayScan,
     planner, runPlannerScan,

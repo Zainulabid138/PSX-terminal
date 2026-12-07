@@ -332,6 +332,80 @@ async function getPayouts(symbol) {
   return { symbol, items };
 }
 
+/**
+ * Company FUNDAMENTALS for a symbol, scraped from the PSX portal company page
+ * (/company/{SYM}) — the SAME source (and token) the rest of the app already
+ * uses. Returns ONLY what PSX actually publishes in the page's Equity Profile:
+ * P/E (TTM), market cap, shares, free float, face value, 52-week range, 1-year
+ * change. Anything PSX doesn't show (EPS per period beyond TTM, ROE, book value)
+ * is simply absent — never estimated. Cached 6h (fundamentals move slowly).
+ *
+ * Parsing is DOM-based (each stat is `.stats_item > .stats_label + .stats_value`),
+ * NOT text-glued regex — so "5.67" can't fuse with the next stat's "1-Year".
+ */
+const FUND_TTL_MS = 6 * 60 * 60 * 1000;
+const _fundCache = new Map(); // SYM -> { at, data }
+
+function fundNum(s) {
+  if (s == null) return null;
+  const n = parseFloat(String(s).replace(/[^0-9.\-]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+async function getFundamentals(symbol) {
+  const sym = String(symbol || '').toUpperCase();
+  if (!sym) return { ok: false, symbol: sym, error: 'No symbol.' };
+  const hit = _fundCache.get(sym);
+  if (hit && Date.now() - hit.at < FUND_TTL_MS) return hit.data;
+
+  let html;
+  try {
+    html = await psxRequest(`${BASE}/company/${encodeURIComponent(sym)}`, { referer: `${BASE}/` });
+  } catch (e) {
+    return { ok: false, symbol: sym, error: 'Data unavailable from source.' };
+  }
+  const $ = cheerio.load(html);
+  const items = [];
+  $('.stats_item').each((_, el) => {
+    const label = $(el).find('.stats_label').text().replace(/\s+/g, ' ').trim();
+    const value = $(el).find('.stats_value').first().text().replace(/\s+/g, ' ').trim();
+    if (label) items.push({ label, value });
+  });
+  const pick = (re) => { const it = items.find((x) => re.test(x.label)); return it ? it.value : null; };
+  const pickAll = (re) => items.filter((x) => re.test(x.label)).map((x) => x.value);
+
+  const pe = fundNum(pick(/^P\/E Ratio/i));
+  const oneYearChangePct = fundNum(pick(/^1-?Year Change/i));
+  const marketCap000 = fundNum(pick(/^Market Cap/i));
+  const marketCap = marketCap000 != null ? marketCap000 * 1000 : null;
+  const shares = fundNum(pick(/^Shares$/i));
+  const faceValue = fundNum(pick(/^Face Value/i));
+  const ffAll = pickAll(/^Free Float/i);
+  const freeFloat = fundNum(ffAll[0]);
+  const freeFloatPct = fundNum(ffAll.find((v) => /%/.test(v)) ?? ffAll[1]);
+
+  // 52-week range — read the "low — high" text from the 52-WEEK stats_item
+  // itself (there are OTHER .numRange widgets on the page — e.g. the day range —
+  // so a blind .numRange.first() grabs the wrong one). Fall back to the range
+  // widget scoped INSIDE the 52-week item only.
+  let lo52 = null, hi52 = null;
+  const rng = pick(/52-?WEEK RANGE/i);
+  const m = rng && rng.match(/([\d.,]+)\s*[—–-]\s*([\d.,]+)/);
+  if (m) { lo52 = fundNum(m[1]); hi52 = fundNum(m[2]); }
+  if (lo52 == null || hi52 == null) {
+    const nr = $('.stats_item').filter((_, el) => /52-?WEEK/i.test($(el).find('.stats_label').text())).find('.numRange').first();
+    if (nr.length) { lo52 = fundNum(nr.attr('data-low')); hi52 = fundNum(nr.attr('data-high')); }
+  }
+
+  const data = {
+    ok: true, symbol: sym, pe, marketCap, shares, faceValue,
+    freeFloat, freeFloatPct, lo52, hi52, oneYearChangePct,
+    source: `${BASE}/company/${sym}`, fetchedAt: Date.now(),
+  };
+  _fundCache.set(sym, { at: Date.now(), data });
+  return data;
+}
+
 // ---------------------------------------------------------------------------
 // Community Buzz — public TradingView ideas for a PSX symbol (VIEW-ONLY)
 // ---------------------------------------------------------------------------
@@ -564,6 +638,7 @@ module.exports = {
   getIntraday,
   getAnnouncements,
   getPayouts,
+  getFundamentals,
   getTradingViewIdeas,
   getInvestifyPosts,
 };

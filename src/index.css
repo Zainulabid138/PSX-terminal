@@ -612,6 +612,28 @@ td.ellipsis, .left.ellipsis { max-width: 220px; }
 .up-badge--starting { background: rgba(58,134,255,.15); color: #5a9bff; }
 .up-nolevels { font-size: 11.5px; line-height: 1.5; color: var(--muted); padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; }
 
+/* --- Pick Board (3-tier) --- */
+.regime-pill { margin-left: 10px; font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; }
+.regime-pill--on { background: rgba(33,208,122,.15); color: #21d07a; }
+.regime-pill--off { background: rgba(255,90,95,.15); color: #ff8a8d; }
+.pb-regime-warn { margin: 6px 0 2px; padding: 9px 12px; font-size: 12.5px; line-height: 1.5; border-radius: 10px; background: rgba(244,183,64,.1); border: 1px solid rgba(244,183,64,.3); color: #f4cf87; }
+.pb-tier { margin-top: 20px; }
+.pb-tier__head { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.pb-risk { font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+.pb-risk--high { color: #ff8a8d; }
+.pb-card { border-top: 3px solid var(--border-strong); }
+.pb-card--1 { border-top-color: #3a86ff; }
+.pb-card--2 { border-top-color: #f4b740; }
+.pb-card--3 { border-top-color: #ff5a5f; }
+.pb-upside { font-size: 11px; font-weight: 700; color: #21d07a; background: rgba(33,208,122,.12); padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.pb-flag { margin-top: 8px; font-size: 11.5px; line-height: 1.5; color: #f4cf87; background: rgba(244,183,64,.1); border: 1px solid rgba(244,183,64,.28); border-radius: 8px; padding: 7px 10px; }
+.pb-tier--penny .opp-card { opacity: .97; }
+
+/* --- Fundamentals panel (StockDetail) --- */
+.fund-card .quote-grid { margin-top: 2px; }
+.fund-note { margin-top: 10px; font-size: 11.5px; line-height: 1.55; color: var(--muted); padding: 9px 11px; border: 1px dashed var(--border); border-radius: 8px; }
+.pb-pe { font-size: 11px; font-weight: 700; color: #9ab6ff; background: rgba(58,134,255,.12); padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+
 .pt-trade__legs { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .pt-leg { display: grid; grid-template-columns: 78px 1fr auto; align-items: baseline; gap: 10px; }
 .pt-leg__k { font-weight: 600; white-space: nowrap; }

@@ -79,6 +79,7 @@ ipcMain.handle('psx:eod', wrap((symbol) => psx.getEod(symbol)));
 ipcMain.handle('psx:intraday', wrap((symbol) => psx.getIntraday(symbol)));
 ipcMain.handle('psx:announcements', wrap((opts) => psx.getAnnouncements(opts || {})));
 ipcMain.handle('psx:payouts', wrap((symbol) => psx.getPayouts(symbol)));
+ipcMain.handle('psx:fundamentals', wrap((symbol) => psx.getFundamentals(symbol)));
 ipcMain.handle('psx:tv-ideas', wrap((symbol) => psx.getTradingViewIdeas(symbol)));
 ipcMain.handle('psx:investify', wrap((symbol) => psx.getInvestifyPosts(symbol)));
 

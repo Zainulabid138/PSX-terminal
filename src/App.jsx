@@ -11,6 +11,7 @@ import News from './components/News.jsx';
 import Alerts from './components/Alerts.jsx';
 import Opportunities from './components/Opportunities.jsx';
 import UptrendAlerts from './components/UptrendAlerts.jsx';
+import PickBoard from './components/PickBoard.jsx';
 import LiveRadar from './components/LiveRadar.jsx';
 import RupeeMovers from './components/RupeeMovers.jsx';
 import PennyStocks from './components/PennyStocks.jsx';
@@ -36,6 +37,7 @@ const NAV = [
   { id: 'radar', label: 'Live Radar', icon: '⚡' },
   { id: 'rupeemovers', label: 'Rupee Movers', icon: '💹' },
   { id: 'penny', label: 'Penny Stocks', icon: '🪙' },
+  { id: 'pickboard', label: 'Pick Board', icon: '🎯' },
   { id: 'uptrend', label: 'Uptrend Alerts', icon: '🚀' },
   { id: 'buysignals', label: 'Buy Signals', icon: '📈' },
   { id: 'opportunities', label: 'Top Picks', icon: '💡' },
@@ -166,6 +168,7 @@ function Shell() {
           {view === 'outlook' && <MarketOutlook onSelect={openStock} />}
           {view === 'portfolio' && <Portfolio onSelect={openStock} />}
           {view === 'paper' && <PaperTrading onSelect={openStock} />}
+          {view === 'pickboard' && <PickBoard onSelect={openStock} />}
           {view === 'uptrend' && <UptrendAlerts onSelect={openStock} />}
           {view === 'opportunities' && <Opportunities onSelect={openStock} />}
           {view === 'radar' && <LiveRadar onSelect={openStock} />}

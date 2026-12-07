@@ -206,6 +206,56 @@ function M({ label, value, na = 'Data unavailable from source.' }) {
   );
 }
 
+/** Fundamentals from the PSX company page — P/E, market cap, free float, 52w
+ *  range, 1-year change. Honest: only what PSX publishes; null shows as "—".
+ *  TTM EPS is derived from the live price ÷ P/E (PSX gives P/E, not a clean EPS). */
+function FundamentalsPanel({ symbol, price }) {
+  const { getFundamentals } = useMarket();
+  const [f, setF] = useState(undefined); // undefined = loading
+  useEffect(() => {
+    let live = true;
+    setF(undefined);
+    getFundamentals(symbol).then((res) => { if (live) setF(res && res.ok ? res : null); }).catch(() => live && setF(null));
+    return () => { live = false; };
+  }, [symbol, getFundamentals]);
+
+  const bn = (x) => {
+    if (x == null) return null;
+    if (Math.abs(x) >= 1e9) return `Rs ${(x / 1e9).toFixed(1)}B`;
+    if (Math.abs(x) >= 1e6) return `Rs ${(x / 1e6).toFixed(1)}M`;
+    return `Rs ${Math.round(x).toLocaleString()}`;
+  };
+  const num = (x) => (x == null ? null : Number(x).toLocaleString());
+  const epsTTM = (f && f.pe && price) ? (price / f.pe) : null;
+
+  return (
+    <div className="card fund-card">
+      <div className="card__head"><span>Fundamentals <span className="muted">· PSX company page</span></span></div>
+      {f === undefined && <Spinner label="Loading fundamentals…" />}
+      {f === null && <Empty>Data unavailable from source for this symbol.</Empty>}
+      {f && (
+        <>
+          <div className="quote-grid">
+            <M label="P/E Ratio (TTM)" value={f.pe != null ? f.pe.toFixed(2) : null} />
+            <M label="EPS (TTM, derived)" value={epsTTM != null ? `Rs ${epsTTM.toFixed(2)}` : null} />
+            <M label="Market Cap" value={bn(f.marketCap)} />
+            <M label="Shares Outstanding" value={num(f.shares)} />
+            <M label="Free Float" value={f.freeFloatPct != null ? `${f.freeFloatPct}%${f.freeFloat != null ? ` (${num(f.freeFloat)})` : ''}` : (f.freeFloat != null ? num(f.freeFloat) : null)} />
+            <M label="Face Value" value={f.faceValue != null ? `Rs ${f.faceValue}` : null} />
+            <M label="52-Week Range" value={(f.lo52 != null && f.hi52 != null) ? `${f.lo52} — ${f.hi52}` : null} />
+            <M label="1-Year Change" value={f.oneYearChangePct != null ? `${f.oneYearChangePct > 0 ? '+' : ''}${f.oneYearChangePct}%` : null} />
+          </div>
+          <div className="fund-note">
+            Real figures from the PSX company page (P/E based on trailing 12 months). EPS is derived (price ÷ P/E).
+            PSX does not publish ROE, book value or forward estimates here — those are shown as “—”, never guessed.
+            A low P/E ≠ a buy on its own; always read it with the trend, news and the trade plan above.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** One labelled report line. */
 function R({ label, children, tone }) {
   return (
@@ -299,8 +349,9 @@ export default function StockDetail({ symbol }) {
         <M label="52W Low (close)" value={m ? fmtPrice(m.lo52) : null} />
         <M label="Avg Vol (20d)" value={m ? fmtVolume(m.avgVol20) : null} />
         <M label="VWAP (intraday)" value={m && m.vwap != null ? fmtPrice(m.vwap) : null} />
-        <M label="Market Cap" value={null} />
       </div>
+
+      <FundamentalsPanel symbol={symbol} price={row?.current} />
 
       <div className="detail__cols">
         <div className="card chart-card">
