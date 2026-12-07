@@ -885,6 +885,7 @@ export function MarketProvider({ children }) {
   // whether the calls actually make money — nothing real is bought or sold.
   const PAPER_MAX_POS = 3;
   const PAPER_ENTRY_FRACTION = 0.4; // of equity per new position
+  const PAPER_PE_MAX = 40;          // skip a stock priced richer than this P/E (TTM)
   // QUALITY-OVER-QUANTITY: the user wants fewer, higher-conviction trades
   // (2–4 good ones a day, not 10 churned). The agent takes at most ONE new
   // position per scan and caps NEW entries per day — only A+ confluence setups
@@ -1041,6 +1042,25 @@ export function MarketProvider({ children }) {
             // eslint-disable-next-line no-await-in-loop
             const warnings = await realWorldWarnings(r.symbol, a);
             if (warnings.some((w) => w.severity === 'high')) continue;
+
+            // --- FUNDAMENTALS GATE — don't buy the expensive / loss-making ---
+            // Real P/E from the PSX company page (cached 6h). We ONLY reject on a
+            // P/E that is actually PRESENT and bad: ≤ 0 (loss-making) or very rich
+            // (> PAPER_PE_MAX). A NULL P/E is NOT punished — PSX legitimately omits
+            // it for some solid blue-chips (e.g. ENGRO), so rejecting null would
+            // wrongly skip good names. Honest: absence of data ≠ bad data.
+            let pe = null;
+            if (hasBridge && window.psx.getFundamentals) {
+              try {
+                // eslint-disable-next-line no-await-in-loop
+                const fr = await window.psx.getFundamentals(r.symbol);
+                const fd = (fr && fr.data ? fr.data : fr) || {};
+                if (fd.ok) pe = fd.pe;
+              } catch (e) { /* fundamentals optional */ }
+            }
+            if (pe != null && (pe <= 0 || pe > PAPER_PE_MAX)) continue;
+            const peTag = pe != null && pe > 0 && pe <= PAPER_PE_MAX ? `P/E ${pe.toFixed(1)}` : null;
+
             if (intraday) {
               // --- A+ CONFLUENCE GATE — fewer, higher-quality trades ---
               // MANDATORY: a confirmed Stage-2 up-trend, holding at/above value
@@ -1075,13 +1095,14 @@ export function MarketProvider({ children }) {
                 checks.strongBull ? `${a.bullishProbability}% bull` : null,
                 checks.bigBuyers ? `tape ${buyPct}% buy` : null,
                 checks.macdUp ? 'MACD up' : null,
+                peTag,
               ].filter(Boolean).join(' · ');
               out.push({ r, a, score: leaderScore, isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}A+ setup (${confs + 2} confirmations) · ${tagList} · near value${vwap != null ? ` (VWAP ${Math.round(vwap * 100) / 100})` : ''} · +${r.changePct.toFixed(1)}% today` });
             } else {
               if (!a.levels) continue;
               const sig = buyTurnSignal(a);
               if (!sig.ok) continue;
-              out.push({ r, a, score: a.conviction * (isPriority ? 100 : 1), isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}${sig.reasons[0]}` });
+              out.push({ r, a, score: a.conviction * (isPriority ? 100 : 1), isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}${sig.reasons[0]}${peTag ? ` · ${peTag}` : ''}` });
             }
           }
           return out;

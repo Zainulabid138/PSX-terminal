@@ -24,21 +24,33 @@ export default function News({ onSelect }) {
   const [offset, setOffset] = useState(0);
   const [filter, setFilter] = useState('');
   const [tone, setTone] = useState('all');
+  const [updatedAt, setUpdatedAt] = useState(null);
   const COUNT = 30;
 
-  const load = useCallback(async (off) => {
-    setStatus('loading');
+  const load = useCallback(async (off, quiet = false) => {
+    if (!quiet) setStatus('loading');
     const res = await getAnnouncements({ type: 'C', count: COUNT, offset: off });
     if (res.ok) {
       setItems(res.data.items);
       setStatus(res.data.items.length ? 'ready' : 'empty');
-    } else {
+      setUpdatedAt(Date.now());
+    } else if (!quiet) {
       setError(res.error || 'Data unavailable from source.');
       setStatus('error');
     }
   }, [getAnnouncements]);
 
   useEffect(() => { load(offset); }, [load, offset]);
+
+  // REAL-TIME: on the newest page, quietly re-fetch every 60s so fresh filings
+  // appear without a manual reload (no spinner flash — it's a quiet refresh).
+  useEffect(() => {
+    if (offset !== 0) return undefined;
+    const id = setInterval(() => load(0, true), 60 * 1000);
+    return () => clearInterval(id);
+  }, [offset, load]);
+
+  const updatedStr = updatedAt ? new Date(updatedAt).toLocaleTimeString('en-PK', { hour12: true }) : null;
 
   const classified = useMemo(() => items.map((it) => ({ ...it, news: classifyFiling(it.title) })), [items]);
   const posCount = classified.filter((i) => i.news.tone === 'pos').length;
@@ -56,7 +68,10 @@ export default function News({ onSelect }) {
   return (
     <div className="news">
       <div className="news__bar">
-        <input className="news__search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter by symbol or keyword…" />
+        <input className="news__search" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search by symbol or keyword…" />
+        <button className="news__refresh" onClick={() => load(offset)} disabled={status === 'loading'} title="Refresh now">
+          {status === 'loading' ? '…' : '↻'}{updatedStr ? ` ${updatedStr}` : ''}
+        </button>
         <div className="news__tones">
           {TONE_FILTERS.map((t) => (
             <button key={t.id} className={tone === t.id ? 'active' : ''} onClick={() => setTone(t.id)}>
@@ -70,7 +85,7 @@ export default function News({ onSelect }) {
           <button disabled={status === 'loading'} onClick={() => setOffset(offset + COUNT)}>Older →</button>
         </div>
       </div>
-      <div className="news__note">Official PSX filings (source: dps.psx.com.pk), auto-tagged good/bad/neutral by keyword — approximate, open the PDF for detail. <b>Tap a 📈 positive-news symbol</b> to see if its chart supports a buy (levels + verdict in the stock view). Good news rarely reverses a down-trend on its own.</div>
+      <div className="news__note">{offset === 0 ? <span className="news__live">● LIVE · auto-refreshes every 60s</span> : null} Official PSX filings (source: dps.psx.com.pk), auto-tagged good/bad/neutral by keyword — approximate, open the PDF for detail. <b>Tap a 📈 positive-news symbol</b> to see if its chart supports a buy (levels + verdict in the stock view). Good news rarely reverses a down-trend on its own.</div>
 
       {status === 'loading' && <Spinner label="Loading announcements…" />}
       {status === 'error' && <Empty>Data unavailable from source: {error}</Empty>}
