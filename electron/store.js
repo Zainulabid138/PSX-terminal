@@ -24,6 +24,7 @@ const DEFAULTS = {
   journal: [], // user's trade journal (open + closed trades)
   holdings: [], // portfolio holdings { symbol, qty, avgCost, addedAt }
   paper: null, // paper-trading state { startCapital, cash, positions[], closed[], startedAt }
+  ohlc: {}, // symbol -> [{ d:'YYYY-MM-DD', o,h,l,c,v }] accumulated daily bars (for ATR/vol; PSX gives no historical OHLC)
   settings: {
     refreshSeconds: 10,
     soundAlerts: true,
@@ -115,4 +116,26 @@ function setPaper(paper) {
   return s.paper;
 }
 
-module.exports = { getState, setWatchlist, setNote, setSettings, setAlerts, setRadarLog, setJournal, setHoldings, setPaper };
+// Upsert today's OHLC bar for many symbols at once. bars = [{symbol,d,o,h,l,c,v}].
+// Keeps the last 300 bars per symbol. Idempotent per day (overwrites today's bar).
+function recordOhlc(bars) {
+  if (!Array.isArray(bars) || !bars.length) return { saved: 0 };
+  const s = readStore();
+  if (!s.ohlc || typeof s.ohlc !== 'object') s.ohlc = {};
+  let saved = 0;
+  for (const b of bars) {
+    if (!b || !b.symbol || !b.d || b.c == null) continue;
+    const arr = s.ohlc[b.symbol] || [];
+    const last = arr[arr.length - 1];
+    const bar = { d: b.d, o: b.o ?? null, h: b.h ?? null, l: b.l ?? null, c: b.c, v: b.v ?? null };
+    if (last && last.d === b.d) arr[arr.length - 1] = bar; // same day → overwrite
+    else arr.push(bar);
+    if (arr.length > 300) arr.splice(0, arr.length - 300);
+    s.ohlc[b.symbol] = arr;
+    saved++;
+  }
+  writeStore(s);
+  return { saved };
+}
+
+module.exports = { getState, setWatchlist, setNote, setSettings, setAlerts, setRadarLog, setJournal, setHoldings, setPaper, recordOhlc };

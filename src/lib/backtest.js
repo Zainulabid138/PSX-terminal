@@ -56,9 +56,25 @@ export function backtest(closes, opts = {}) {
   }
 
   if (!trades.length) return { trades: 0, stopFrac };
+
+  // --- NET of real-world costs (reviewer ask) ---
+  // Round-trip friction ≈ 0.7% of price (brokerage+fees 0.4% + slippage 0.3%).
+  // In R terms that is friction/stopFrac. CGT (15%) applies to a winning trade's
+  // gain only. Each R here = 1% of capital (the live bot risks 1%/trade), so an
+  // rMult is also the trade's capital return in %.
+  const FRICTION = 0.007;
+  const CGT = 0.15;
+  const frictionR = FRICTION / stopFrac;
+  for (const tr of trades) {
+    const afterCgt = tr.rMult > 0 ? tr.rMult * (1 - CGT) : tr.rMult;
+    tr.netR = afterCgt - frictionR;
+  }
   const wins = trades.filter((x) => x.rMult > 0);
+  const netWins = trades.filter((x) => x.netR > 0);
   const grossWinR = wins.reduce((a, b) => a + b.rMult, 0);
   const grossLossR = Math.abs(trades.filter((x) => x.rMult <= 0).reduce((a, b) => a + b.rMult, 0));
+  const netWinR = netWins.reduce((a, b) => a + b.netR, 0);
+  const netLossR = Math.abs(trades.filter((x) => x.netR <= 0).reduce((a, b) => a + b.netR, 0));
   return {
     trades: trades.length,
     wins: wins.length,
@@ -70,6 +86,12 @@ export function backtest(closes, opts = {}) {
     stopFrac, horizon,
     totalR: trades.reduce((a, b) => a + b.rMult, 0),
     grossWinR, grossLossR,
+    // net (after cost) figures
+    netTotalR: trades.reduce((a, b) => a + b.netR, 0),
+    netAvgR: trades.reduce((a, b) => a + b.netR, 0) / trades.length,
+    netWinRate: (netWins.length / trades.length) * 100,
+    netProfitFactor: netLossR > 0 ? netWinR / netLossR : (netWinR > 0 ? Infinity : 0),
+    netWinR, netLossR,
   };
 }
 
@@ -82,6 +104,9 @@ export function aggregate(results) {
   const totalR = valid.reduce((a, b) => a + b.totalR, 0);
   const grossWinR = valid.reduce((a, b) => a + b.grossWinR, 0);
   const grossLossR = valid.reduce((a, b) => a + b.grossLossR, 0);
+  const netTotalR = valid.reduce((a, b) => a + (b.netTotalR || 0), 0);
+  const netWinR = valid.reduce((a, b) => a + (b.netWinR || 0), 0);
+  const netLossR = valid.reduce((a, b) => a + (b.netLossR || 0), 0);
   return {
     symbols: valid.length,
     trades,
@@ -91,5 +116,8 @@ export function aggregate(results) {
     avgR: totalR / trades,
     profitFactor: grossLossR > 0 ? grossWinR / grossLossR : Infinity,
     totalR,
+    netTotalR,
+    netAvgR: netTotalR / trades,
+    netProfitFactor: netLossR > 0 ? netWinR / netLossR : (netWinR > 0 ? Infinity : 0),
   };
 }

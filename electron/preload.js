@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('psx', {
   setJournal: (journal) => ipcRenderer.invoke('store:journal', journal),
   setHoldings: (holdings) => ipcRenderer.invoke('store:holdings', holdings),
   setPaper: (paper) => ipcRenderer.invoke('store:paper', paper),
+  recordOhlc: (bars) => ipcRenderer.invoke('store:ohlc', bars),
 
   // --- Optional Claude AI assistant (uses the user's own API key) ---
   askClaude: (payload) => ipcRenderer.invoke('ai:ask', payload),

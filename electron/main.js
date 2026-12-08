@@ -99,6 +99,7 @@ ipcMain.handle('store:radarlog', wrap(async (log) => store.setRadarLog(log)));
 ipcMain.handle('store:journal', wrap(async (journal) => store.setJournal(journal)));
 ipcMain.handle('store:holdings', wrap(async (holdings) => store.setHoldings(holdings)));
 ipcMain.handle('store:paper', wrap(async (paper) => store.setPaper(paper)));
+ipcMain.handle('store:ohlc', wrap(async (bars) => store.recordOhlc(bars)));
 
 // ---------------------------------------------------------------------------
 // IPC: desktop notifications

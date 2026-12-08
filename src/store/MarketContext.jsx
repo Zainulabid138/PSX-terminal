@@ -108,6 +108,28 @@ export function MarketProvider({ children }) {
   const rowsRef = useRef(rows);
   useEffect(() => { rowsRef.current = rows; }, [rows]);
 
+  // --- Daily OHLC recorder ---------------------------------------------------
+  // PSX gives NO historical OHLC (only close), so we ACCUMULATE today's O/H/L/C
+  // from the live market-watch snapshot. Over a few weeks this builds a real
+  // OHLC history → enables ATR / volatility-based stops later. Saves at most
+  // once every 10 min, and only during a live trading session (so weekends don't
+  // write spurious bars). Today's bar is overwritten in place each save.
+  const lastOhlcSaveRef = useRef(0);
+  useEffect(() => {
+    if (!hasBridge || !window.psx.recordOhlc) return;
+    const rws = rowsRef.current;
+    if (!rws || !rws.length) return;
+    if (!getMarketStatus().open) return;               // only capture valid session data
+    const now = Date.now();
+    if (now - lastOhlcSaveRef.current < 10 * 60 * 1000) return;
+    lastOhlcSaveRef.current = now;
+    const d = new Date(now + 5 * 3600 * 1000).toISOString().slice(0, 10); // PKT date
+    const bars = rws
+      .filter((r) => !r.isDebt && r.current != null && (r.volume || 0) > 0)
+      .map((r) => ({ symbol: r.symbol, d, o: r.open, h: r.high, l: r.low, c: r.current, v: r.volume }));
+    if (bars.length) window.psx.recordOhlc(bars).catch(() => {});
+  }, [rows]);
+
   // Fetch (and cache for 30 min) the KSE-100 series used for relative strength.
   const getIndexSeries = useCallback(async () => {
     if (!hasBridge) return null;
