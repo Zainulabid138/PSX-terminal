@@ -1070,6 +1070,12 @@ export function MarketProvider({ children }) {
               const vwap = a.metrics?.vwap;
               const aboveValue = vwap != null ? (r.current >= vwap * 0.998) : (r.open != null ? r.current >= r.open : true);
               if (!aboveValue) continue;
+              // DON'T CHASE — skip if price is already stretched ABOVE value (VWAP).
+              // Buying >0.5% above VWAP = buying the top of the intraday move and
+              // handing the stop too much room. Real data (SPEL +2.7% / LIVEN ~1.8%
+              // above VWAP both hard-stopped) showed these are the losers. Enter
+              // NEAR value, where the VWAP-based stop is tight and risk is small.
+              if (vwap != null && r.current > vwap * 1.005) continue;
               const rsi = a.metrics?.rsi;
               if (rsi != null && rsi >= 75) continue;
               const buyPct = a.tape?.buyPct;
@@ -1118,7 +1124,7 @@ export function MarketProvider({ children }) {
           // back from its high and is turning up off the low — buy near value.
           // Price ≥ Rs 10, real turnover, not stopped out today, Tier 1–2 only.
           ? [...rows].filter((r) => notBlocked(r) && tradeableTier(r) && r.current >= 10
-              && r.changePct != null && r.changePct >= 0.2 && r.changePct <= 4
+              && r.changePct != null && r.changePct >= 0.2 && r.changePct <= 1.8
               && r.high != null && r.low != null && r.current <= r.high * 0.99
               && r.current >= r.low * 1.003
               && (r.volume || 0) >= 100000 && (r.volume * r.current) >= 10000000)
