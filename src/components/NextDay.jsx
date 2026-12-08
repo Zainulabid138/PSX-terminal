@@ -60,6 +60,8 @@ export default function NextDay({ onSelect }) {
                 <span className="opp-chip">Closed {x.closeStrength}% up the range</span>
                 <span className="opp-chip">Vol {fmtNum(x.relVol)}× avg</span>
                 <span className="opp-chip">{x.a.stage?.label}</span>
+                {x.rr && <span className={`opp-chip ${x.rr.netRR >= 1.3 ? 'chip--buy' : x.rr.netRR < 1 ? 'chip--sell' : ''}`} title="Reward:risk AFTER brokerage, fees, slippage and CGT">Net R:R {x.rr.netRR.toFixed(2)}:1</span>}
+                {x.pe != null && <span className="opp-chip" title="P/E (TTM) — momentum trade, read as context">P/E {x.pe.toFixed(1)}</span>}
                 {x.tape && (
                   <span className={`opp-chip ${x.tape.bias === 'buy' ? 'chip--buy' : x.tape.bias === 'sell' ? 'chip--sell' : ''}`}>
                     {x.tape.bias === 'buy' ? `🟢 Accumulation ${x.tape.buyPct}%` : x.tape.bias === 'sell' ? `🔴 Distribution ${x.tape.buyPct}%` : '◻ Mixed tape'}

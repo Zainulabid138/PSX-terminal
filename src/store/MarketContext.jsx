@@ -6,7 +6,7 @@ import { detectCorporateAction, tapeWarning } from '../lib/corporateAction.js';
 import { analyzeTape } from '../lib/tape.js';
 import { classifyTier } from '../lib/tiers.js';
 import { coachProfile } from '../lib/autoCoach.js';
-import { entryFill, exitFill, sideCost, netPL, RISK_PER_TRADE, MAX_POS_FRACTION } from '../lib/paperStats.js';
+import { entryFill, exitFill, sideCost, netPL, netRiskReward, RISK_PER_TRADE, MAX_POS_FRACTION } from '../lib/paperStats.js';
 import { getMarketStatus } from '../utils/marketStatus.js';
 
 /**
@@ -307,8 +307,30 @@ export function MarketProvider({ children }) {
       // 3) Overextended: price already far above its buy zone -> poor entry risk.
       if (a.levels && r.current > a.levels.buyZone[1] * 1.03) { score -= 6; flags.push('Extended above the buy zone — wait for a pullback rather than chasing.'); }
 
+      // 4) COSTS-AWARE R:R — a setup that looks fine gross can be a loser once
+      // brokerage/fees/slippage + CGT are taken out. Demote a sub-1 net R:R.
+      let rr = null;
+      if (a.levels && a.levels.buyZone && a.levels.targets?.[0]) {
+        const buy = (a.levels.buyZone[0] + a.levels.buyZone[1]) / 2;
+        rr = netRiskReward({ buy, stop: a.levels.stopLoss, target: a.levels.targets[0].price });
+        if (rr && rr.netRR < 1) { score -= 15; flags.push(`After real costs the reward:risk is only ${rr.netRR.toFixed(2)}:1 (gross ${rr.grossRR.toFixed(1)}:1) — not worth the risk once fees + CGT are paid.`); }
+      }
+
+      // 5) P/E BADGE + soft warning (NOT a hard reject — PSX omits P/E for some
+      // good blue-chips, and this is a short-term momentum trade anyway).
+      let pe = null;
+      if (hasBridge && window.psx.getFundamentals) {
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const fr = await window.psx.getFundamentals(r.symbol);
+          const fd = (fr && fr.data ? fr.data : fr) || {};
+          if (fd.ok) pe = fd.pe;
+        } catch (e) { /* optional */ }
+      }
+      if (pe != null && (pe <= 0 || pe > 40)) { score -= 5; flags.push(pe <= 0 ? 'Loss-making (no positive P/E) — momentum trade only, not an investment.' : `Fundamentally expensive (P/E ${pe.toFixed(0)}) — momentum trade only, keep it short.`); }
+
       score = Math.round(Math.max(0, Math.min(100, score)));
-      found.push({ symbol: r.symbol, name: r.name, changePct: r.changePct, closeStrength: Math.round(closeStrength * 100), relVol, score, tape: a.tape, flags, a });
+      found.push({ symbol: r.symbol, name: r.name, changePct: r.changePct, closeStrength: Math.round(closeStrength * 100), relVol, score, tape: a.tape, flags, pe, rr, a });
       setNextDay((o) => ({ ...o, list: [...found].sort((x, y) => y.score - x.score).slice(0, 6) }));
     }
     setNextDay((o) => ({ ...o, list: found.sort((x, y) => y.score - x.score).slice(0, 6), scanning: false, scannedAt: Date.now() }));

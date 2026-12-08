@@ -47,6 +47,28 @@ export function netPL(entryF, exitF, qty, buyCost) {
   return { pl, proceeds, sellCost: sCost, cgt, grossGain };
 }
 
+/**
+ * Costs-aware risk:reward for a planned trade. A "1.5:1" gross setup is worth
+ * less once brokerage/fees/slippage (~0.7% round trip) and 15% CGT on the gain
+ * are taken out — this returns both the gross and the HONEST net R:R so a trade
+ * that only looks good before costs can be flagged.
+ *  @param {{buy:number, stop:number, target:number}} lv
+ */
+export function netRiskReward({ buy, stop, target }) {
+  if (buy == null || stop == null || target == null || buy <= 0) return null;
+  const grossRewardPct = (target - buy) / buy;
+  const grossRiskPct = (buy - stop) / buy;
+  if (!(grossRiskPct > 0) || !(grossRewardPct > 0)) return null;
+  const friction = COSTS.commission + COSTS.fees + COSTS.slippage; // ~ one-way; applied both legs below
+  // Reward: taxed on the gain, and both legs pay friction. Risk: a stop-out also
+  // pays friction, so the effective loss is a touch bigger.
+  const netRewardPct = grossRewardPct * (1 - COSTS.cgt) - 2 * friction;
+  const netRiskPct = grossRiskPct + 2 * friction;
+  const grossRR = grossRewardPct / grossRiskPct;
+  const netRR = netRewardPct > 0 ? netRewardPct / netRiskPct : (netRewardPct / netRiskPct); // can go ≤0
+  return { grossRR, netRR, netRewardPct, netRiskPct };
+}
+
 /** Full performance stats from the closed-trade list (newest-first). */
 export function tradeStats(closed, startCapital = 0, liveEquity = null) {
   const c = (Array.isArray(closed) ? closed : []).filter((t) => t && typeof t.pl === 'number');
