@@ -770,6 +770,9 @@ td.ellipsis, .left.ellipsis { max-width: 220px; }
 .lv--buy { box-shadow: inset 2px 0 0 var(--accent); }
 .lv--stop b { color: var(--neg); }
 .lv--tp b { color: var(--pos); }
+.lv--net-ok b { color: var(--pos); }
+.lv--net-bad b { color: var(--neg); }
+.lv--net-bad { box-shadow: inset 2px 0 0 var(--neg); }
 
 /* ---------- Buy Signals empty state ---------- */
 .bs-empty { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }

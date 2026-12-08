@@ -3,6 +3,7 @@ import { useMarket } from '../store/MarketContext.jsx';
 import { plainExplain } from '../lib/aiEngine.js';
 import { Empty } from './common.jsx';
 import { fmtPct, changeClass } from '../utils/format.js';
+import { netRiskReward } from '../lib/paperStats.js';
 
 /**
  * Opportunities / Top Picks — a veteran trader's shortlist.
@@ -116,6 +117,14 @@ function OppCard({ item, onSelect }) {
 
 /** Concrete trade levels: buy range, stop, targets, R:R. Used on cards & detail. */
 export function TradeLevels({ levels, actionable }) {
+  // Honest reward:risk AFTER real costs (brokerage/fees/slippage + CGT) — a gross
+  // 1.5:1 is often < 1:1 once fees are paid. Shown next to the gross number.
+  const rr = netRiskReward({
+    buy: (levels.buyZone[0] + levels.buyZone[1]) / 2,
+    stop: levels.stopLoss,
+    target: levels.targets?.[0]?.price,
+  });
+  const netClass = rr ? (rr.netRR >= 1.3 ? 'lv--net-ok' : rr.netRR < 1 ? 'lv--net-bad' : '') : '';
   return (
     <div className="levels">
       <div className="levels__status">
@@ -124,12 +133,13 @@ export function TradeLevels({ levels, actionable }) {
       <div className="levels__grid">
         <div className="lv lv--buy"><span>Buy Range</span><b>{levels.buyZone[0]} – {levels.buyZone[1]}</b><i>{levels.basis}</i></div>
         <div className="lv lv--stop"><span>Stop Loss</span><b>{levels.stopLoss}</b><i>{levels.stopBasis}</i></div>
-        <div className="lv"><span>Risk : Reward</span><b>{levels.riskReward} : 1</b><i>to Target 1</i></div>
+        <div className="lv"><span>Risk : Reward</span><b>{levels.riskReward} : 1</b><i>gross, to Target 1</i></div>
+        {rr && <div className={`lv ${netClass}`}><span>R:R after costs</span><b>{rr.netRR.toFixed(2)} : 1</b><i>{rr.netRR < 1 ? '⚠ not worth it net' : 'net of fees + CGT'}</i></div>}
         <div className="lv lv--tp"><span>Target 1</span><b>{levels.targets[0].price}</b><i>{levels.targets[0].source}</i></div>
         <div className="lv lv--tp"><span>Target 2</span><b>{levels.targets[1].price}</b><i>{levels.targets[1].source}</i></div>
         <div className="lv lv--tp"><span>Target 3</span><b>{levels.targets[2].price}</b><i>{levels.targets[2].source}</i></div>
       </div>
-      <div className="levels__src">Levels derived from this stock's real price history — support/resistance swings, pivot points, Fibonacci & 52-week levels. "nR projection" = risk-multiple where no overhead level exists in the data.</div>
+      <div className="levels__src">Levels derived from this stock's real price history — support/resistance swings, pivot points, Fibonacci & 52-week levels. "R:R after costs" nets out ~0.7% round-trip fees/slippage + 15% CGT — the honest reward:risk you actually trade.</div>
     </div>
   );
 }
