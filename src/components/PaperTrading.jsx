@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useMarket } from '../store/MarketContext.jsx';
 import { fmtPrice } from '../utils/format.js';
 import { getMarketStatus } from '../utils/marketStatus.js';
+import { coachProfile } from '../lib/autoCoach.js';
 import { Empty } from './common.jsx';
 
 /**
@@ -132,6 +133,8 @@ export default function PaperTrading({ onSelect }) {
         </div>
       )}
 
+      <AutoCoachBanner closed={paper.closed} />
+
       {/* My priority stocks — agent checks these first */}
       <div className="card">
         <div className="card__head"><span>⭐ My Priority Stocks — agent inhe PEHLE dekhega</span></div>
@@ -244,6 +247,32 @@ export default function PaperTrading({ onSelect }) {
       )}
 
       <div className="sizer__note">Equity = cash + current value of open positions. P/L excludes brokerage/taxes (a real account would net slightly less). This proves the signal logic on paper — promising results here build confidence, but never guarantee the same with real money.</div>
+    </div>
+  );
+}
+
+/**
+ * Auto-Coach banner — shows the bot's current self-set discipline stance (tight
+ * when recent form is poor, relaxed when it's winning) and WHY, in plain words.
+ * Same coachProfile() the bot uses, so what you see is exactly what it's doing.
+ */
+function AutoCoachBanner({ closed }) {
+  const c = coachProfile(closed || []);
+  const st = c.strictness;
+  const wr = c.stats.winRate != null ? `${Math.round(c.stats.winRate * 100)}%` : '—';
+  const tone = st === 'tight' ? 'neg' : st === 'relaxed' ? 'pos' : 'warn';
+  const icon = st === 'tight' ? '🛡️' : st === 'relaxed' ? '✅' : '🧭';
+  const label = st === 'tight' ? 'CAUTIOUS (self-tightened)' : st === 'relaxed' ? 'NORMAL (form healthy)' : 'STEADY (building record)';
+  return (
+    <div className={`regime regime--${tone} coach-banner`}>
+      <b>{icon} Auto-Coach: {label}</b>
+      <span>
+        The app read its own last {c.stats.n || 0} trades (win rate {wr}) and set itself to:
+        {' '}<b>{c.minConfs}+ confirmations</b>, <b>max {c.maxEntriesPerDay} trades/day</b>,
+        {' '}<b>{c.tier1Only ? 'blue-chips only' : 'blue-chip + mid'}</b>, buy within <b>{((c.chaseCap - 1) * 100).toFixed(1)}% of value</b>.
+        {c.reason ? <><br /><span className="muted">Why: {c.reason}</span></> : null}
+        <br /><span className="muted">It loosens automatically as results improve — you don't have to tune it.</span>
+      </span>
     </div>
   );
 }

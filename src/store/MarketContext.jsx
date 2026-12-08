@@ -5,6 +5,7 @@ import { applyStrategy, marketRegime, horizonFit, buyTurnSignal, holdingStrategy
 import { detectCorporateAction, tapeWarning } from '../lib/corporateAction.js';
 import { analyzeTape } from '../lib/tape.js';
 import { classifyTier } from '../lib/tiers.js';
+import { coachProfile } from '../lib/autoCoach.js';
 import { getMarketStatus } from '../utils/marketStatus.js';
 
 /**
@@ -891,7 +892,6 @@ export function MarketProvider({ children }) {
   // position per scan and caps NEW entries per day — only A+ confluence setups
   // clear the gate (see the entry block). Honesty: no system is ~80% accurate;
   // being selective is what lifts the win rate and stops the loss bleed.
-  const MAX_ENTRIES_PER_DAY = 4;
   // Intraday smart-exit params (locks profit on a pullback from the session high):
   // Professional risk-reward: CUT LOSSES SHORT, LET WINNERS RUN. Losses are
   // capped tight (-1.0%); winners ride a trailing stop so the average win is
@@ -1015,10 +1015,14 @@ export function MarketProvider({ children }) {
       const stoppedToday = new Set(todayClosed.filter((x) => x.pl < 0).map((x) => x.symbol));
       // Bad-day circuit breaker — stop sooner (3 losses or a -1.5% day).
       const dailyStop = intraday && (todayLosses >= 3 || todayRealized <= -0.015 * p.startCapital);
+      // AUTO-COACH: read the bot's OWN results and set how strict to be right now
+      // (more confluence / fewer trades / blue-chips only / tighter entries when
+      // form is poor; relaxes when it's winning). Self-correcting, bounded.
+      const coach = coachProfile(p.closed, { now: Date.now() });
       // Fewer, better trades: cap NEW intraday entries per day (today's closed +
-      // currently open are all same-day for intraday).
+      // currently open are all same-day for intraday). Cap comes from the coach.
       const entriesToday = intraday ? (todayClosed.length + open.length) : 0;
-      const hitDailyEntryCap = intraday && entriesToday >= MAX_ENTRIES_PER_DAY;
+      const hitDailyEntryCap = intraday && entriesToday >= coach.maxEntriesPerDay;
       let lastScan = p.lastEntryScanAt || 0;
       const scanGap = intraday ? 3 * 60 * 1000 : 3 * 60 * 1000; // intraday: 3-min gap (was 2) — less churn
       // Don't open NEW intraday positions in the last 45 min of the session —
@@ -1075,7 +1079,7 @@ export function MarketProvider({ children }) {
               // handing the stop too much room. Real data (SPEL +2.7% / LIVEN ~1.8%
               // above VWAP both hard-stopped) showed these are the losers. Enter
               // NEAR value, where the VWAP-based stop is tight and risk is small.
-              if (vwap != null && r.current > vwap * 1.005) continue;
+              if (vwap != null && r.current > vwap * coach.chaseCap) continue;
               const rsi = a.metrics?.rsi;
               if (rsi != null && rsi >= 75) continue;
               const buyPct = a.tape?.buyPct;
@@ -1091,7 +1095,7 @@ export function MarketProvider({ children }) {
                 macdUp: a.metrics?.macd != null && a.metrics?.macdSignal != null && a.metrics.macd > a.metrics.macdSignal,
               };
               const confs = Object.values(checks).filter(Boolean).length;
-              if (confs < 2) continue;
+              if (confs < coach.minConfs) continue;
               const turnover = r.volume * r.current;
               // Priority stocks get a scoring boost so a qualifying one always wins.
               const leaderScore = turnover * (1 + confs * 0.25 + Math.max(0, (a.bullishProbability || 50) - 50) / 100) * (isPriority ? 100 : 1);
@@ -1118,7 +1122,7 @@ export function MarketProvider({ children }) {
         // TIER GATE — the paper bot now trades BLUE-CHIP + MID only (Tier 1–2).
         // Penny / speculative (Tier 3: WTL, MDTL, CLVL …) are banned: real data
         // showed they caused ~85% of the hard-stop losses. Keep the junk out.
-        const tradeableTier = (r) => { const t = classifyTier(r); return t && t.tier <= 2; };
+        const tradeableTier = (r) => { const t = classifyTier(r); return t && (coach.tier1Only ? t.tier === 1 : t.tier <= 2); };
         const broadCands = intraday
           // DIP ENTRY (not chasing the high): a green-on-day leader that pulled
           // back from its high and is turning up off the low — buy near value.
