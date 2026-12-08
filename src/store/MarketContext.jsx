@@ -6,6 +6,7 @@ import { detectCorporateAction, tapeWarning } from '../lib/corporateAction.js';
 import { analyzeTape } from '../lib/tape.js';
 import { classifyTier } from '../lib/tiers.js';
 import { coachProfile } from '../lib/autoCoach.js';
+import { entryFill, exitFill, sideCost, netPL, RISK_PER_TRADE, MAX_POS_FRACTION } from '../lib/paperStats.js';
 import { getMarketStatus } from '../utils/marketStatus.js';
 
 /**
@@ -134,6 +135,26 @@ export function MarketProvider({ children }) {
     indexQuoteCache.current.set(symbol, { at: Date.now(), summary });
     return summary;
   }, []);
+
+  // KSE-100 % return SINCE a given timestamp — the benchmark the paper bot must
+  // beat. Finds the index close on/just after the run start and compares to the
+  // latest. Handles EOD time in seconds OR ms. Returns a % number or null.
+  const getKse100Return = useCallback(async (sinceTs) => {
+    if (!hasBridge || !sinceTs) return null;
+    try {
+      const series = await getIndexSeries();
+      if (!Array.isArray(series) || series.length < 2) return null;
+      const ms = (t) => (t < 1e12 ? t * 1000 : t);
+      const pts = series.filter((p) => p && p.close != null).map((p) => ({ t: ms(p.time), c: p.close }));
+      const latest = pts[pts.length - 1].c;
+      // first bar on/after the run start; else the nearest bar before it
+      let startClose = null;
+      for (const p of pts) { if (p.t >= sinceTs) { startClose = p.c; break; } }
+      if (startClose == null) { const before = pts.filter((p) => p.t < sinceTs); startClose = before.length ? before[before.length - 1].c : pts[0].c; }
+      if (!startClose) return null;
+      return ((latest - startClose) / startClose) * 100;
+    } catch (e) { return null; }
+  }, [getIndexSeries]);
 
   // Live sector strength for a given sector, from the current snapshot rows.
   const computeSectorStrength = useCallback((sectorName) => {
@@ -885,7 +906,6 @@ export function MarketProvider({ children }) {
   // then exits automatically at the stop or the first target. This lets you see
   // whether the calls actually make money — nothing real is bought or sold.
   const PAPER_MAX_POS = 3;
-  const PAPER_ENTRY_FRACTION = 0.4; // of equity per new position
   const PAPER_PE_MAX = 40;          // skip a stock priced richer than this P/E (TTM)
   // QUALITY-OVER-QUANTITY: the user wants fewer, higher-conviction trades
   // (2–4 good ones a day, not 10 churned). The agent takes at most ONE new
@@ -939,14 +959,16 @@ export function MarketProvider({ children }) {
       let changed = false;
       const closed = [...p.closed];
       const open = [];
-      const sell = (pos, exit, reason) => {
-        const pl = (exit - pos.entry) * pos.qty;
+      const sell = (pos, rawExit, reason) => {
+        // REALISTIC fill + costs: sell slips DOWN, pay brokerage/fees + CGT on gain.
+        const xFill = exitFill(rawExit);
+        const { pl, proceeds } = netPL(pos.entry, xFill, pos.qty, pos.buyCost);
         const result = pl > 0.005 ? 'win' : pl < -0.005 ? 'loss' : 'flat'; // honest: 0 P/L is NOT a win
-        cash += exit * pos.qty;
-        closed.unshift({ ...pos, exit, exitAt: Date.now(), pl, result, exitReason: reason });
+        cash += proceeds;
+        closed.unshift({ ...pos, exit: xFill, exitAt: Date.now(), pl, result, exitReason: reason, net: true });
         changed = true;
         const tag = result === 'win' ? 'WIN 🎯' : result === 'loss' ? 'LOSS ⛔' : 'FLAT ➖';
-        paperNotify(`📝 Paper ${tag}`, `${pos.symbol} sold @ ${exit.toFixed(2)} · ${pl >= 0 ? '+' : ''}Rs ${Math.round(pl)} (${reason})`);
+        paperNotify(`📝 Paper ${tag}`, `${pos.symbol} sold @ ${xFill.toFixed(2)} · ${pl >= 0 ? '+' : ''}Rs ${Math.round(pl)} net (${reason})`);
       };
 
       // 1) EXITS
@@ -1153,25 +1175,33 @@ export function MarketProvider({ children }) {
         const toOpen = intraday ? picks.slice(0, 1) : picks;
         for (const pick of toOpen) {
           if (open.length >= PAPER_MAX_POS) break;
-          const price = pick.r.current;
-          const budget = Math.min(cash, equity * PAPER_ENTRY_FRACTION);
-          if (budget < price * 0.5) continue;
-          const qty = Math.floor(budget / price); // WHOLE shares — PSX has no fractional shares
-          if (qty <= 0 || qty * price > cash) continue;
-          cash -= qty * price;
-          // Intraday stop placed at STRUCTURE (just below VWAP) rather than a flat
-          // −1% that noise trips — but risk capped at ~1.5%. Fewer whipsaw stops.
+          const rawPrice = pick.r.current;
+          const eFill = entryFill(rawPrice); // actual buy fill — slips UP a touch
+          // STOP FIRST (risk sizing needs it). Intraday stop at STRUCTURE (just
+          // below VWAP), risk capped ~1.5%; swing uses the engine's level.
           let stop;
           if (intraday) {
             const vwap = pick.a.metrics?.vwap;
-            const vwapStop = (vwap != null && vwap < price) ? vwap * 0.997 : null;
-            const riskCap = price * (1 - 0.015);
-            stop = Math.round((vwapStop != null ? Math.max(vwapStop, riskCap) : price * (1 - ID_HARD_STOP)) * 100) / 100;
+            const vwapStop = (vwap != null && vwap < rawPrice) ? vwap * 0.997 : null;
+            const riskCap = rawPrice * (1 - 0.015);
+            stop = Math.round((vwapStop != null ? Math.max(vwapStop, riskCap) : rawPrice * (1 - ID_HARD_STOP)) * 100) / 100;
           } else stop = pick.a.levels.stopLoss;
+          // RISK-BASED SIZE — risk exactly 1% of equity per trade:
+          //   shares = (1% of equity) ÷ (entry − stop). No more flat 40%/trade.
+          const riskPerShare = eFill - stop;
+          if (!(riskPerShare > 0)) continue;              // invalid stop → skip
+          let qty = Math.floor((equity * RISK_PER_TRADE) / riskPerShare);
+          qty = Math.min(qty, Math.floor((equity * MAX_POS_FRACTION) / eFill)); // exposure cap
+          qty = Math.min(qty, Math.floor(cash / (eFill * 1.002)));              // afford fill + buy costs
+          if (qty <= 0) continue;
+          const buyValue = eFill * qty;
+          const buyCost = sideCost(buyValue);
+          if (buyValue + buyCost > cash) continue;
+          cash -= (buyValue + buyCost);
           const target = intraday ? null : (pick.a.levels.targets?.[0]?.price ?? null);
-          open.push({ id: `${pick.r.symbol}-${Date.now()}`, symbol: pick.r.symbol, name: pick.r.name, qty, entry: price, high: price, stop, target, openedAt: Date.now(), reason: pick.reason });
+          open.push({ id: `${pick.r.symbol}-${Date.now()}`, symbol: pick.r.symbol, name: pick.r.name, qty, entry: eFill, buyCost, high: eFill, stop, target, openedAt: Date.now(), reason: pick.reason });
           changed = true;
-          paperNotify('📝 Paper BUY', `${pick.r.symbol} ×${qty} @ ${price.toFixed(2)}${intraday ? ' (intraday momentum)' : ` (stop ${stop}, target ${target ?? '—'})`}`);
+          paperNotify('📝 Paper BUY', `${pick.r.symbol} ×${qty} @ ${eFill.toFixed(2)}${intraday ? ' (1% risk sized)' : ` (stop ${stop}, target ${target ?? '—'})`}`);
         }
       }
       if (changed || lastScan !== (p.lastEntryScanAt || 0)) {
@@ -1290,7 +1320,7 @@ export function MarketProvider({ children }) {
     rows, equityRows, fetchedAt, error, loading, hasBridge,
     watchlist, toggleWatch, settings, updateSettings,
     alerts, addAlert, removeAlert, rearmAlert,
-    getAnalysis, getAnnouncements, getPayouts, getFundamentals, getBuzz, getRegime, getIndexQuote, refresh,
+    getAnalysis, getAnnouncements, getPayouts, getFundamentals, getBuzz, getRegime, getIndexQuote, getKse100Return, refresh,
     dividends, runDividendScan,
     opportunities, runOpportunityScan,
     uptrend, runUptrendScan,

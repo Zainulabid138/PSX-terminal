@@ -644,6 +644,22 @@ td.ellipsis, .left.ellipsis { max-width: 220px; }
 .coach-banner b { font-size: 13px; }
 .coach-banner .muted { font-size: 11.5px; line-height: 1.5; }
 
+/* --- Pro performance stats --- */
+.pstat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 4px 0 12px; }
+.pstat { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.pstat__k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; }
+.pstat__v { font-size: 18px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.pstat__sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.pstat--pos .pstat__v { color: var(--pos); }
+.pstat--neg .pstat__v { color: var(--neg); }
+.eqcurve { margin: 2px 0 10px; }
+.eqcurve__svg { width: 100%; height: 70px; display: block; }
+.eqcurve__base { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 3 3; }
+.eqcurve__line { stroke-width: 2; }
+.eqcurve__line.up { stroke: var(--pos); }
+.eqcurve__line.down { stroke: var(--neg); }
+.eqcurve__cap { font-size: 11px; margin-top: 4px; text-align: right; }
+
 .pt-trade__legs { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .pt-leg { display: grid; grid-template-columns: 78px 1fr auto; align-items: baseline; gap: 10px; }
 .pt-leg__k { font-weight: 600; white-space: nowrap; }

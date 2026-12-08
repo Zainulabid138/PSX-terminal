@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { useMarket } from '../store/MarketContext.jsx';
 import { fmtPrice } from '../utils/format.js';
 import { getMarketStatus } from '../utils/marketStatus.js';
 import { coachProfile } from '../lib/autoCoach.js';
+import { tradeStats } from '../lib/paperStats.js';
 import { Empty } from './common.jsx';
 
 /**
@@ -170,6 +171,8 @@ export default function PaperTrading({ onSelect }) {
         <div className="stat-card"><div className="stat-card__label">Closed trades</div><div className="stat-card__value">{stats.closed.length}</div><div className="stat-card__sub">{stats.closed.length ? `${stats.wins}W / ${stats.losses}L${stats.flats ? ` / ${stats.flats}F` : ''} · ${stats.winRate.toFixed(0)}% win` : 'none yet'}</div></div>
       </div>
 
+      <ProStats closed={paper.closed} startCapital={paper.startCapital} equity={stats.equity} botReturnPct={stats.plPct} startedAt={paper.startedAt} />
+
       {/* Open positions */}
       <div className="card">
         <div className="card__head"><span>Open Positions ({stats.pos.length}/3)</span></div>
@@ -246,7 +249,7 @@ export default function PaperTrading({ onSelect }) {
         </div>
       )}
 
-      <div className="sizer__note">Equity = cash + current value of open positions. P/L excludes brokerage/taxes (a real account would net slightly less). This proves the signal logic on paper — promising results here build confidence, but never guarantee the same with real money.</div>
+      <div className="sizer__note">Equity = cash + current value of open positions. P/L now <b>includes</b> realistic slippage, brokerage/fees and CGT (approximate PSX-retail costs), and each trade is sized to risk <b>1% of equity</b>. This proves the signal logic on paper — promising results build confidence, but never guarantee the same with real money.</div>
     </div>
   );
 }
@@ -273,6 +276,86 @@ function AutoCoachBanner({ closed }) {
         {c.reason ? <><br /><span className="muted">Why: {c.reason}</span></> : null}
         <br /><span className="muted">It loosens automatically as results improve — you don't have to tune it.</span>
       </span>
+    </div>
+  );
+}
+
+/**
+ * ProStats — the numbers that actually say whether an edge exists: expectancy
+ * (avg Rs/trade), profit factor, realized payoff (reward:risk), max drawdown,
+ * an equity curve, and the honest benchmark — did the bot beat KSE-100 over the
+ * same period? P/L now includes slippage + brokerage/fees + CGT.
+ */
+function ProStats({ closed, startCapital, equity, botReturnPct, startedAt }) {
+  const { getKse100Return } = useMarket();
+  const [bench, setBench] = useState(null); // KSE-100 % over the run
+  useEffect(() => {
+    let live = true;
+    if (getKse100Return && startedAt) getKse100Return(startedAt).then((r) => { if (live) setBench(r); }).catch(() => {});
+    return () => { live = false; };
+  }, [getKse100Return, startedAt, closed && closed.length]);
+
+  const s = useMemo(() => tradeStats(closed || [], startCapital || 0, equity), [closed, startCapital, equity]);
+  const rs0 = (x) => `${x >= 0 ? '+' : '−'}Rs ${Math.abs(Math.round(x)).toLocaleString()}`;
+  const pf = s.profitFactor === Infinity ? '∞' : s.profitFactor.toFixed(2);
+  const alpha = bench != null && botReturnPct != null ? botReturnPct - bench : null;
+
+  if (!s.n) return (
+    <div className="card"><div className="card__head"><span>📊 Performance (realistic — costs included)</span></div>
+      <Empty>No closed trades yet. Once the bot closes a few trades you’ll see expectancy, profit factor, drawdown, an equity curve, and how it did vs KSE-100.</Empty>
+    </div>
+  );
+
+  return (
+    <div className="card">
+      <div className="card__head"><span>📊 Performance <span className="muted">· realistic (slippage + brokerage/fees + CGT)</span></span></div>
+      <div className="pstat-grid">
+        <Pstat k="Expectancy" v={rs0(s.expectancy)} sub="avg per trade" tone={s.expectancy >= 0 ? 'pos' : 'neg'} />
+        <Pstat k="Profit factor" v={pf} sub="gross win ÷ loss" tone={s.profitFactor >= 1 ? 'pos' : 'neg'} />
+        <Pstat k="Payoff (R:R)" v={s.payoff ? s.payoff.toFixed(2) : '—'} sub="avg win ÷ avg loss" tone={s.payoff >= 1.5 ? 'pos' : s.payoff >= 1 ? '' : 'neg'} />
+        <Pstat k="Max drawdown" v={`−Rs ${Math.round(s.maxDD).toLocaleString()}`} sub={`${s.maxDDpct.toFixed(1)}% from peak`} tone="neg" />
+        <Pstat k="Avg win / loss" v={`+${Math.round(s.avgWin).toLocaleString()} / −${Math.round(s.avgLoss).toLocaleString()}`} sub="Rs" />
+        <Pstat k="vs KSE-100" v={bench == null ? '…' : `${alpha >= 0 ? '+' : ''}${alpha.toFixed(1)}%`} sub={bench == null ? 'loading' : `you ${botReturnPct.toFixed(1)}% · index ${bench.toFixed(1)}%`} tone={alpha == null ? '' : alpha >= 0 ? 'pos' : 'neg'} />
+      </div>
+      <EquityCurve curve={s.curve} startCapital={startCapital} />
+      <div className="sizer__note">
+        <b>Expectancy</b> is the one that matters: positive = the edge makes money per trade after costs; negative = it bleeds.
+        <b> Profit factor</b> &gt; 1 and <b>payoff</b> ≥ 1.5 are the targets. Beating <b>KSE-100</b> is the real test — if the index made more, just buying the index was better.
+        Costs are PSX-retail approximations, not exact.
+      </div>
+    </div>
+  );
+}
+
+function Pstat({ k, v, sub, tone = '' }) {
+  return (
+    <div className={`pstat ${tone ? `pstat--${tone}` : ''}`}>
+      <div className="pstat__k">{k}</div>
+      <div className="pstat__v">{v}</div>
+      <div className="pstat__sub">{sub}</div>
+    </div>
+  );
+}
+
+function EquityCurve({ curve, startCapital }) {
+  if (!curve || curve.length < 2) return null;
+  const W = 600, H = 70, pad = 4;
+  const eqs = curve.map((p) => p.eq);
+  const min = Math.min(...eqs, startCapital), max = Math.max(...eqs, startCapital);
+  const span = max - min || 1;
+  const x = (i) => pad + (i / (curve.length - 1)) * (W - 2 * pad);
+  const y = (eq) => H - pad - ((eq - min) / span) * (H - 2 * pad);
+  const pts = curve.map((p, i) => `${x(i).toFixed(1)},${y(p.eq).toFixed(1)}`).join(' ');
+  const last = curve[curve.length - 1].eq;
+  const up = last >= startCapital;
+  const baseY = y(startCapital).toFixed(1);
+  return (
+    <div className="eqcurve">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="eqcurve__svg">
+        <line x1="0" y1={baseY} x2={W} y2={baseY} className="eqcurve__base" />
+        <polyline points={pts} className={`eqcurve__line ${up ? 'up' : 'down'}`} fill="none" />
+      </svg>
+      <div className="eqcurve__cap"><span className="muted">Equity curve — start {Math.round(startCapital).toLocaleString()} → now {Math.round(last).toLocaleString()}</span></div>
     </div>
   );
 }
