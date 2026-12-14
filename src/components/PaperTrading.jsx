@@ -94,22 +94,22 @@ export default function PaperTrading({ onSelect }) {
             </label>
           </div>
           <div className="pt-modes">
-            <button className="pt-mode pt-mode--primary" onClick={() => startPaper(cap, 'intraday')}>
-              <b>⚡ Intraday (day trading) — selective</b>
-              <span>Only takes <b>A+ confluence setups</b>: a confirmed Stage-2 up-trend holding value (VWAP) with <b>2+ confirmations aligned</b> (leader vs KSE-100, strong bull %, big buyers on tape, MACD up). <b>Fewer, higher-quality trades</b> — one best pick per scan, max ~4/day. Cuts losses fast (−1 to −1.5%), lets winners run; skips red-market & overbought tops; stops for the day after 3 losses. Quality over quantity.</span>
+            <button className="pt-mode pt-mode--primary" onClick={() => startPaper(cap, 'swing')}>
+              <b>📈 Short-Term Investing (recommended) — hold a few days</b>
+              <span>Buys only <b>blue-chip / mid stocks in a confirmed up-trend</b> on a fresh dip-turn, where the reward:risk still clears <b>~1.2:1 AFTER costs + CGT</b>, and holds for days. Exits at the target, the stop, or the moment the <b>up-trend breaks</b> (turns down / loses the 50-day line) — so a good stock isn't ridden all the way down. <b>Far fewer trades = far less cost drag.</b> On PSX this is the honest way to beat fees.</span>
             </button>
-            <button className="pt-mode" onClick={() => startPaper(cap, 'swing')}>
-              <b>📈 Swing (multi-day)</b>
-              <span>Buys the app's dip-turn signals and holds until the stop or target — can run for several days. Steadier, fewer trades.</span>
+            <button className="pt-mode" onClick={() => { if (window.confirm('Day trading pays roughly 0.6–0.9% in costs on EVERY round-trip, plus CGT on gains. The app\'s own backtest showed it loses money after costs, while simply holding KSE-100 rose a lot over the same period. Short-Term Investing is strongly recommended instead.\n\nStart day-trading mode anyway (for learning)?')) startPaper(cap, 'intraday'); }}>
+              <b>⚡ Intraday (day trading) — ⚠ costs usually win</b>
+              <span>Takes A+ same-day setups and is flat by close. <b>Honest warning:</b> every round-trip pays heavy costs + CGT, so day trading bleeds for most retail — the app's backtest confirmed it's net-negative. Kept for learning only, <b>not recommended</b>.</span>
             </button>
           </div>
-          <div className="sizer__note">Up to 3 positions, max ~4 new trades/day — it waits for the <b>best</b> setups rather than churning. No guarantee of ~80% wins (no system is); being selective is what lifts the win rate and stops the loss bleed. Rights-issue / distribution stocks excluded. Acts automatically while the app is open during market hours (Mon–Thu 9:30–3:30). Whole shares only.</div>
+          <div className="sizer__note">Up to 3 positions, each sized to risk <b>1% of equity</b>. It waits for the <b>best</b> setups rather than churning — no guarantee of profit (no system is), but being selective and trading less is what stops the loss bleed. Rights-issue / distribution / penny stocks excluded. Acts automatically while the app is open during market hours (Mon–Thu 9:30–3:30). Whole shares only.</div>
         </div>
       </div>
     );
   }
 
-  const modeLabel = (paper.mode || 'intraday') === 'intraday' ? '⚡ Intraday (day trading)' : '📈 Swing (multi-day)';
+  const modeLabel = (paper.mode || 'swing') === 'intraday' ? '⚡ Intraday (day trading)' : '📈 Short-Term Investing (multi-day)';
 
   // --- Active run ---
   return (

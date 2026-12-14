@@ -971,7 +971,7 @@ export function MarketProvider({ children }) {
     setPaperState(p); paperRef.current = p;
     if (hasBridge) window.psx.setPaper(p);
   }, []);
-  const startPaper = useCallback((capital, mode = 'intraday') => {
+  const startPaper = useCallback((capital, mode = 'swing') => {
     const cap = Number(capital) > 0 ? Number(capital) : 5000;
     persistPaper({ startCapital: cap, cash: cap, mode, positions: [], closed: [], startedAt: Date.now(), lastEntryScanAt: 0, priority: [] });
   }, [persistPaper]);
@@ -1058,10 +1058,26 @@ export function MarketProvider({ children }) {
           }
           open.push({ ...pos, high, highAt }); // still open; remember the high + when
         } else {
-          // Swing: exit at the stop or the first target.
-          if (px <= pos.stop) { sell(pos, px, 'stop'); }
-          else if (pos.target != null && px >= pos.target) { sell(pos, px, 'target'); }
-          else open.push(pos);
+          // SHORT-TERM INVESTING exit — protect capital, let winners run.
+          if (px <= pos.stop) { sell(pos, px, 'stop'); continue; }
+          if (pos.target != null && px >= pos.target) { sell(pos, px, 'target'); continue; }
+          // TREND-BREAK: if the up-trend that justified the buy has broken — the
+          // stock turns to a confirmed down-trend (Stage 4) or closes below its
+          // 50-day line — get out EARLY instead of riding it all the way to the
+          // stop. getAnalysis is cached (5 min), so this is cheap on ≤3 holds.
+          if (marketOpen) {
+            let brk = null;
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              const a = await getAnalysis(pos.symbol).catch(() => null);
+              if (a && a.ok) {
+                if (a.stage?.stage === 4) brk = 'trend turned down (Stage 4) — exited to protect capital';
+                else if (a.metrics?.ema50 != null && px < a.metrics.ema50 * 0.985) brk = 'lost the 50-day trend — exited early';
+              }
+            } catch (e) { /* analysis optional */ }
+            if (brk) { sell(pos, px, brk); continue; }
+          }
+          open.push(pos);
         }
       }
 
@@ -1175,10 +1191,27 @@ export function MarketProvider({ children }) {
               ].filter(Boolean).join(' · ');
               out.push({ r, a, score: leaderScore, isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}A+ setup (${confs + 2} confirmations) · ${tagList} · near value${vwap != null ? ` (VWAP ${Math.round(vwap * 100) / 100})` : ''} · +${r.changePct.toFixed(1)}% today` });
             } else {
+              // --- SHORT-TERM INVESTING GATE — hold days-to-weeks, quality first ---
+              //  • must have a valid trade plan (bearish / Stage-4 get none)
+              //  • NEVER buy a confirmed down-trend (no catching a falling knife)
+              //  • a fresh dip-turn buy signal — enter near value, don't chase
+              //  • real conviction, and reward:risk that STILL clears ~1.2:1 AFTER
+              //    costs + CGT (multi-day targets are big enough to beat fees).
               if (!a.levels) continue;
+              if (a.stage?.stage === 4) continue;
               const sig = buyTurnSignal(a);
               if (!sig.ok) continue;
-              out.push({ r, a, score: a.conviction * (isPriority ? 100 : 1), isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}${sig.reasons[0]}${peTag ? ` · ${peTag}` : ''}` });
+              if ((a.conviction ?? 0) < 55) continue;
+              const buy = Array.isArray(a.levels.buyZone) ? (a.levels.buyZone[0] + a.levels.buyZone[1]) / 2 : r.current;
+              const tgt = a.levels.targets?.[0]?.price;
+              const nrr = (tgt != null) ? netRiskReward({ buy, stop: a.levels.stopLoss, target: tgt }) : null;
+              if (!nrr || nrr.netRR < 1.2) continue;
+              const tags = [
+                a.stage?.stage === 2 ? 'Stage-2 up-trend' : null,
+                `net R:R ${nrr.netRR.toFixed(1)}:1`,
+                peTag,
+              ].filter(Boolean).join(' · ');
+              out.push({ r, a, score: (a.conviction + nrr.netRR * 10) * (isPriority ? 100 : 1), isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}${sig.reasons[0]}${tags ? ` · ${tags}` : ''}` });
             }
           }
           return out;
