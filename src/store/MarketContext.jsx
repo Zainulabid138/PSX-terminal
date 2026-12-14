@@ -97,6 +97,9 @@ export function MarketProvider({ children }) {
   const [paper, setPaperState] = useState(null);
   const paperRef = useRef(null);
   useEffect(() => { paperRef.current = paper; }, [paper]);
+  const [shortTerm, setShortTermState] = useState([]);
+  const shortTermRef = useRef([]);
+  useEffect(() => { shortTermRef.current = shortTerm; }, [shortTerm]);
   const alertsRef = useRef([]);
   const settingsRef = useRef(settings);
   useEffect(() => { alertsRef.current = alerts; }, [alerts]);
@@ -200,6 +203,7 @@ export function MarketProvider({ children }) {
         setJournalState(res.data.journal || []);
         setHoldingsState(res.data.holdings || []);
         setPaperState(res.data.paper || null);
+        setShortTermState(res.data.shortTerm || []);
       }
     });
   }, []);
@@ -858,6 +862,129 @@ export function MarketProvider({ children }) {
     persistHoldings(holdingsRef.current.map((h) => (h.symbol === symbol ? { ...h, stop: v } : h)));
   }, [persistHoldings]);
 
+  // --- MY SHORT-TERM TRADES — a user-driven trade manager -------------------
+  // You buy a stock yourself (symbol + qty + your buy price). The app pulls its
+  // strategy plan (Target 1/2/3 + stop) from the SAME engine the rest of the app
+  // uses, then manages it live: as each target is reached it lights up and the
+  // stop TRAILS up to lock profit; you can hit SELL any time (your choice), and
+  // if you do nothing it AUTO-sells at the final target or the (trailing) stop.
+  const round2 = (x) => Math.round(Number(x) * 100) / 100;
+  const persistShortTerm = useCallback((list) => {
+    const arr = Array.isArray(list) ? list.slice(0, 200) : [];
+    setShortTermState(arr);
+    if (hasBridge) window.psx.setShortTerm(arr);
+  }, []);
+
+  const addShortTermTrade = useCallback(async ({ symbol, qty, entry }) => {
+    const sym = String(symbol || '').toUpperCase().trim();
+    const q = Math.floor(Number(qty));
+    const px = Number(entry);
+    if (!sym || !(q > 0) || !(px > 0)) return { ok: false, error: 'Symbol, quantity aur buy price theek se daalo.' };
+    let targets = []; let stop = null; let conviction = null; let netRR = null; let stage = null; let note = null; let traderCall = null;
+    try {
+      const a = await getAnalysis(sym).catch(() => null);
+      if (a && a.ok) {
+        conviction = a.conviction ?? null;
+        stage = a.stage?.stage ?? null;
+        traderCall = a.traderCall || null;
+        if (a.levels && Array.isArray(a.levels.targets) && a.levels.targets.length) {
+          targets = a.levels.targets.slice(0, 3).map((t) => round2(t.price));
+          stop = round2(a.levels.stopLoss);
+          const rr = netRiskReward({ buy: px, stop, target: targets[0] });
+          netRR = rr ? rr.netRR : null;
+        } else {
+          note = a.noLevelsReason || 'Is stock mein confirmed up-trend nahi — targets generic (±%) hain, engine ka plan nahi.';
+        }
+      }
+    } catch (e) { /* analysis optional */ }
+    // Fallback ladder so the card always works even without an engine plan.
+    if (!targets.length) targets = [round2(px * 1.04), round2(px * 1.08), round2(px * 1.12)];
+    if (stop == null) stop = round2(px * 0.95);
+    const name = (rowsRef.current.find((r) => r.symbol === sym)?.name) || sym;
+    const trade = { id: `${sym}-${Date.now()}`, symbol: sym, name, qty: q, entry: round2(px), origStop: stop, stop, targets, hit: [], trail: false, conviction, netRR, stage, traderCall, note, openedAt: Date.now(), status: 'open' };
+    persistShortTerm([trade, ...shortTermRef.current]);
+    return { ok: true };
+  }, [getAnalysis, persistShortTerm]);
+
+  const sellShortTermTrade = useCallback((id, exitPrice, reason = 'manual sell') => {
+    const t = shortTermRef.current.find((x) => x.id === id);
+    if (!t || t.status !== 'open') return;
+    const exit = Number(exitPrice) > 0 ? round2(exitPrice) : t.entry;
+    const pl = round2((exit - t.entry) * t.qty);
+    const plNet = round2(netPL(t.entry, exit, t.qty, sideCost(t.entry * t.qty)).pl);
+    const closed = { ...t, status: 'closed', exit, exitAt: Date.now(), exitReason: reason, pl, plNet };
+    persistShortTerm(shortTermRef.current.map((x) => (x.id === id ? closed : x)));
+    paperNotify(pl >= 0 ? '✅ Trade closed — profit' : '⛔ Trade closed — loss', `${t.symbol} ×${t.qty} @ ${exit} · ${pl >= 0 ? '+' : ''}Rs ${Math.round(pl)} (${reason})`);
+  }, [persistShortTerm]);
+
+  const setShortTermStop = useCallback((id, stop) => {
+    const v = Number(stop) > 0 ? round2(stop) : null;
+    persistShortTerm(shortTermRef.current.map((t) => (t.id === id ? { ...t, stop: v } : t)));
+  }, [persistShortTerm]);
+
+  const removeShortTermTrade = useCallback((id) => {
+    persistShortTerm(shortTermRef.current.filter((t) => t.id !== id));
+  }, [persistShortTerm]);
+
+  // Live manager — runs every 30s. Trails the stop as targets print, auto-exits
+  // at the final target or the (trailing) stop, and fires desktop/sound alerts.
+  useEffect(() => {
+    if (!hasBridge) return;
+    const check = () => {
+      const list = shortTermRef.current;
+      if (!list.some((t) => t.status === 'open')) return;
+      const mkt = getMarketStatus();
+      if (!mkt.open) return; // only act on LIVE prices
+      const rows = rowsRef.current;
+      const priceOf = (s) => { const r = rows.find((x) => x.symbol === s); return r ? r.current : null; };
+      let changed = false;
+      const next = list.map((t) => {
+        if (t.status !== 'open') return t;
+        const px = priceOf(t.symbol);
+        if (px == null) return t;
+        // 1) STOP (or trailing stop) hit → auto-exit.
+        if (t.stop != null && px <= t.stop) {
+          changed = true;
+          const exit = round2(t.stop);
+          const pl = round2((exit - t.entry) * t.qty);
+          const reason = t.trail ? 'trailing stop — profit locked' : 'stop hit';
+          paperNotify(pl >= 0 ? '🛡️ Auto-sold — profit locked' : '⛔ Auto-sold — stop hit', `${t.symbol} @ ${exit} · ${pl >= 0 ? '+' : ''}Rs ${Math.round(pl)} (${reason})`);
+          return { ...t, status: 'closed', exit, exitAt: Date.now(), exitReason: reason, pl, plNet: round2(netPL(t.entry, exit, t.qty, sideCost(t.entry * t.qty)).pl) };
+        }
+        // 2) FINAL target hit → auto-exit (full).
+        const finalT = t.targets[t.targets.length - 1];
+        if (finalT != null && px >= finalT) {
+          changed = true;
+          const exit = round2(finalT);
+          const pl = round2((exit - t.entry) * t.qty);
+          paperNotify('🎯 Auto-sold — final target hit', `${t.symbol} @ ${exit} · +Rs ${Math.round(pl)}`);
+          return { ...t, status: 'closed', exit, exitAt: Date.now(), exitReason: 'final target hit', pl, plNet: round2(netPL(t.entry, exit, t.qty, sideCost(t.entry * t.qty)).pl) };
+        }
+        // 3) Intermediate targets → mark HIT + trail the stop up (lock profit).
+        const hit = [...(t.hit || [])];
+        let stop = t.stop; let trail = t.trail; let notify = null;
+        t.targets.forEach((tp, i) => {
+          if (i === t.targets.length - 1) return; // final handled above
+          if (px >= tp && !hit.includes(i)) {
+            hit.push(i);
+            if (i === 0) { stop = Math.max(stop ?? t.entry, t.entry); trail = true; notify = `${t.symbol} ne Target 1 (${tp}) chhua — stop breakeven ${t.entry} pe le aaya. Ab chaho to becho, warna trail chalega.`; }
+            else { const prev = t.targets[i - 1]; stop = Math.max(stop ?? prev, prev); notify = `${t.symbol} ne Target ${i + 1} (${tp}) chhua — stop ${prev} pe trail kiya.`; }
+          }
+        });
+        if (hit.length !== (t.hit || []).length) {
+          changed = true;
+          if (notify) paperNotify('🎯 Target reached', notify);
+          return { ...t, hit, stop, trail };
+        }
+        return t;
+      });
+      if (changed) persistShortTerm(next);
+    };
+    check();
+    const id = setInterval(check, 30 * 1000);
+    return () => clearInterval(id);
+  }, [hasBridge, persistShortTerm]);
+
   // Open-position guard: desktop + sound alert the moment a held trade hits its
   // stop or target — from ANY tab, so you can act to protect capital / book.
   const tradeAlertedRef = useRef(new Map()); // trade id -> 'stop' | 'target'
@@ -1409,6 +1536,7 @@ export function MarketProvider({ children }) {
     journal, addTrade, closeTrade, deleteTrade,
     holdings, addHolding, removeLot, removeHolding, setHoldingStop,
     paper, startPaper, resetPaper, setPaperPriority,
+    shortTerm, addShortTermTrade, sellShortTermTrade, setShortTermStop, removeShortTermTrade,
   };
 
   return <MarketContext.Provider value={value}>{children}</MarketContext.Provider>;

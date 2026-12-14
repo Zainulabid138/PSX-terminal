@@ -25,6 +25,7 @@ import PositionSizer from './components/PositionSizer.jsx';
 import TradeJournal from './components/TradeJournal.jsx';
 import Portfolio from './components/Portfolio.jsx';
 import PaperTrading from './components/PaperTrading.jsx';
+import ShortTerm from './components/ShortTerm.jsx';
 import MarketOutlook from './components/MarketOutlook.jsx';
 import Backtest from './components/Backtest.jsx';
 import { getMarketStatus, pktTimeString } from './utils/marketStatus.js';
@@ -33,6 +34,7 @@ const NAV = [
   { id: 'dashboard', label: 'Dashboard', icon: '▦' },
   { id: 'outlook', label: 'Market Analysis', icon: '🧭' },
   { id: 'portfolio', label: 'My Portfolio', icon: '📁' },
+  { id: 'mytrades', label: 'My Trades', icon: '🧾' },
   { id: 'paper', label: 'Paper Trading', icon: '🧪' },
   { id: 'radar', label: 'Live Radar', icon: '⚡' },
   { id: 'rupeemovers', label: 'Rupee Movers', icon: '💹' },
@@ -167,6 +169,7 @@ function Shell() {
           {view === 'dashboard' && <Dashboard onSelect={openStock} />}
           {view === 'outlook' && <MarketOutlook onSelect={openStock} />}
           {view === 'portfolio' && <Portfolio onSelect={openStock} />}
+          {view === 'mytrades' && <ShortTerm onSelect={openStock} />}
           {view === 'paper' && <PaperTrading onSelect={openStock} />}
           {view === 'pickboard' && <PickBoard onSelect={openStock} />}
           {view === 'uptrend' && <UptrendAlerts onSelect={openStock} />}

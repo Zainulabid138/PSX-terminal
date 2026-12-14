@@ -23,6 +23,7 @@ const DEFAULTS = {
   radarLog: [], // rolling history of live-radar momentum alerts (last 4 days)
   journal: [], // user's trade journal (open + closed trades)
   holdings: [], // portfolio holdings { symbol, qty, avgCost, addedAt }
+  shortTerm: [], // user's managed short-term trades { id, symbol, qty, entry, stop, targets[], status, ... }
   paper: null, // paper-trading state { startCapital, cash, positions[], closed[], startedAt }
   ohlc: {}, // symbol -> [{ d:'YYYY-MM-DD', o,h,l,c,v }] accumulated daily bars (for ATR/vol; PSX gives no historical OHLC)
   settings: {
@@ -116,6 +117,13 @@ function setPaper(paper) {
   return s.paper;
 }
 
+function setShortTerm(trades) {
+  const s = readStore();
+  s.shortTerm = Array.isArray(trades) ? trades : [];
+  writeStore(s);
+  return s.shortTerm;
+}
+
 // Upsert today's OHLC bar for many symbols at once. bars = [{symbol,d,o,h,l,c,v}].
 // Keeps the last 300 bars per symbol. Idempotent per day (overwrites today's bar).
 function recordOhlc(bars) {
@@ -138,4 +146,4 @@ function recordOhlc(bars) {
   return { saved };
 }
 
-module.exports = { getState, setWatchlist, setNote, setSettings, setAlerts, setRadarLog, setJournal, setHoldings, setPaper, recordOhlc };
+module.exports = { getState, setWatchlist, setNote, setSettings, setAlerts, setRadarLog, setJournal, setHoldings, setPaper, setShortTerm, recordOhlc };

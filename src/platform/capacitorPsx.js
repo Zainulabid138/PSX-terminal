@@ -66,6 +66,7 @@ export const capacitorPsx = {
   setJournal: (journal) => writeStore({ journal: Array.isArray(journal) ? journal : [] }).then((s) => ({ ok: true, data: s.journal })),
   setHoldings: (holdings) => writeStore({ holdings: Array.isArray(holdings) ? holdings : [] }).then((s) => ({ ok: true, data: s.holdings })),
   setPaper: (paper) => writeStore({ paper: paper || null }).then((s) => ({ ok: true, data: s.paper })),
+  setShortTerm: (trades) => writeStore({ shortTerm: Array.isArray(trades) ? trades : [] }).then((s) => ({ ok: true, data: s.shortTerm })),
 
   notify: async (title, body) => {
     await ensureNotif();
