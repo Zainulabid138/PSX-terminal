@@ -1321,24 +1321,39 @@ export function MarketProvider({ children }) {
               // --- SHORT-TERM INVESTING GATE — hold days-to-weeks, quality first ---
               //  • must have a valid trade plan (bearish / Stage-4 get none)
               //  • NEVER buy a confirmed down-trend (no catching a falling knife)
-              //  • a fresh dip-turn buy signal — enter near value, don't chase
+              //  • enter EITHER on a fresh dip-turn OR on a confirmed Stage-2
+              //    up-trend that is NOT overbought / blown-off (buy strength, not
+              //    the top). A pure dip-turn fires only a few days a year, so the
+              //    Stage-2 path is what actually lets the bot work on uptrends.
               //  • real conviction, and reward:risk that STILL clears ~1.2:1 AFTER
               //    costs + CGT (multi-day targets are big enough to beat fees).
               if (!a.levels) continue;
               if (a.stage?.stage === 4) continue;
+              const m = a.metrics || {};
               const sig = buyTurnSignal(a);
-              if (!sig.ok) continue;
+              // A confirmed Stage-2 up-trend, holding its 50-day line, not
+              // overbought, near value, and NOT crashing today. We deliberately do
+              // NOT require MACD-up here: a healthy pullback within an uptrend
+              // usually has MACD rolling down — demanding it up contradicts
+              // "buy the dip" and (verified on live data) blocks nearly everything.
+              const uptrendEntry = a.stage?.stage === 2
+                && m.ema50 != null && a.price > m.ema50                               // trend intact
+                && (m.rsi == null || m.rsi < 70)                                     // not overbought
+                && (m.todayChangePct == null || (m.todayChangePct >= -3 && m.todayChangePct <= 4)) // not crashing / not blown-off today
+                && (m.ema20 == null || a.price <= m.ema20 * 1.08);                   // within ~8% of value — don't chase
+              if (!sig.ok && !uptrendEntry) continue;
               if ((a.conviction ?? 0) < 55) continue;
               const buy = Array.isArray(a.levels.buyZone) ? (a.levels.buyZone[0] + a.levels.buyZone[1]) / 2 : r.current;
               const tgt = a.levels.targets?.[0]?.price;
               const nrr = (tgt != null) ? netRiskReward({ buy, stop: a.levels.stopLoss, target: tgt }) : null;
               if (!nrr || nrr.netRR < 1.2) continue;
+              const why = sig.ok ? (sig.reasons[0] || 'dip-turn buy') : 'Stage-2 up-trend · near value, not overbought';
               const tags = [
                 a.stage?.stage === 2 ? 'Stage-2 up-trend' : null,
                 `net R:R ${nrr.netRR.toFixed(1)}:1`,
                 peTag,
               ].filter(Boolean).join(' · ');
-              out.push({ r, a, score: (a.conviction + nrr.netRR * 10) * (isPriority ? 100 : 1), isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}${sig.reasons[0]}${tags ? ` · ${tags}` : ''}` });
+              out.push({ r, a, score: (a.conviction + nrr.netRR * 10) * (isPriority ? 100 : 1), isPriority, reason: `${isPriority ? '⭐ My stock · ' : ''}${why}${tags ? ` · ${tags}` : ''}` });
             }
           }
           return out;
