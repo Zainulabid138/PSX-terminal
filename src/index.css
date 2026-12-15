@@ -576,6 +576,13 @@ td.ellipsis, .left.ellipsis { max-width: 220px; }
 .pt-mode--primary { border-color: rgba(33,208,122,.4); background: rgba(33,208,122,.06); }
 .pt-mode b { font-size: 14px; }
 .pt-mode span { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.pt-cap { display: flex; align-items: center; gap: 8px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 4px 12px; max-width: 420px; }
+.pt-cap__rs { font-size: 16px; font-weight: 700; color: var(--muted); }
+.pt-cap__in { flex: 1; background: none; border: none; color: var(--text); font-size: 20px; font-weight: 700; padding: 10px 2px; outline: none; }
+.pt-cap__quick { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
+.pt-cap__chip { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; transition: border-color .15s, background .15s; }
+.pt-cap__chip:hover { border-color: var(--accent); }
+.pt-cap__chip.active { border-color: rgba(33,208,122,.5); background: rgba(33,208,122,.1); color: var(--pos); font-weight: 600; }
 .pt-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 16px; border-top: 1px solid var(--border); font-size: 12.5px; cursor: pointer; }
 .pt-row:hover { background: var(--panel-2); }
 .pt-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

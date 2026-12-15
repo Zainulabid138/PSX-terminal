@@ -22,7 +22,7 @@ const heldDur = (a, b) => { if (!a || !b) return ''; const m = Math.max(0, Math.
 
 export default function PaperTrading({ onSelect }) {
   const { paper, startPaper, resetPaper, equityRows, setPaperPriority } = useMarket();
-  const [cap, setCap] = useState('5000');
+  const [cap, setCap] = useState('');
   const [prio, setPrio] = useState('');
   const priority = paper?.priority || [];
   const addPriority = (s) => {
@@ -78,27 +78,47 @@ export default function PaperTrading({ onSelect }) {
 
   // --- Start screen ---
   if (!paper) {
+    const capNum = Number(cap);
+    const capOk = capNum >= 1000;
+    const quick = [50000, 100000, 200000, 500000];
+    // Always CONFIRM the amount before starting — never silently use a default.
+    const begin = (mode) => {
+      if (!capOk) { window.alert('Pehle apni investment raqam daalo (kam se kam Rs 1,000) — jitne paise se shuru karna hai.'); return; }
+      const label = mode === 'swing' ? '📈 Short-Term Investing' : '⚡ Intraday (day trading)';
+      if (mode === 'intraday' && !window.confirm('Day trading har round-trip pe ~0.6–0.9% cost + CGT khaata hai. App ke apne backtest mein ye costs ke baad LOSS deता hai, jabke KSE-100 bas hold karne se chadh gaya. Short-Term Investing recommended hai.\n\nPhir bhi day-trading shuru karein (seekhne ke liye)?')) return;
+      if (!window.confirm(`${label}\n\nRs ${capNum.toLocaleString('en-PK')} se virtual run shuru karein?`)) return;
+      startPaper(cap, mode);
+    };
     return (
       <div className="opps">
         <div className="opps__head"><div>
           <h2 className="opps__title">🧪 Paper Trading — let the AI prove itself (risk-free)</h2>
-          <p className="opps__sub">Give it virtual money and the app auto-trades on its own, so you can see whether the calls actually make a profit. No real money, ever.</p>
+          <p className="opps__sub">Virtual (nakli) paise se app khud trade karta hai — dekho ke calls profit deti hain ya nahi. Asli paisa kabhi nahi lagta.</p>
         </div></div>
         <div className="card">
-          <div className="card__head"><span>Start a virtual run</span></div>
-          <div className="journal__form">
-            <label className="muted small" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>Virtual capital (Rs)
-              <input type="text" inputMode="numeric" pattern="[0-9]*" value={cap}
-                onChange={(e) => setCap(e.target.value.replace(/[^0-9]/g, ''))}
-                placeholder="5000" style={{ width: 160 }} />
-            </label>
+          <div className="card__head"><span>① Apni investment raqam daalo</span></div>
+          <div className="pt-cap">
+            <span className="pt-cap__rs">Rs</span>
+            <input className="pt-cap__in" type="text" inputMode="numeric" pattern="[0-9]*" value={cap}
+              onChange={(e) => setCap(e.target.value.replace(/[^0-9]/g, ''))}
+              placeholder="jitne paise se shuru karna hai — e.g. 200000" autoFocus />
           </div>
+          <div className="pt-cap__quick">
+            {quick.map((q) => (
+              <button key={q} className={`pt-cap__chip ${capNum === q ? 'active' : ''}`} onClick={() => setCap(String(q))}>
+                Rs {q.toLocaleString('en-PK')}
+              </button>
+            ))}
+          </div>
+          <div className="muted small">Ye nakli paisa hai (koi asli account se connected nahi). Apni asli trading raqam daalo taaki result aapke paimane pe dikhe. {cap && !capOk && <span className="neg">· kam se kam Rs 1,000.</span>}</div>
+
+          <div className="card__head" style={{ marginTop: 16 }}><span>② Tareeqa chuno</span></div>
           <div className="pt-modes">
-            <button className="pt-mode pt-mode--primary" onClick={() => startPaper(cap, 'swing')}>
+            <button className="pt-mode pt-mode--primary" onClick={() => begin('swing')}>
               <b>📈 Short-Term Investing (recommended) — hold a few days</b>
               <span>Buys only <b>blue-chip / mid stocks in a confirmed up-trend</b> on a fresh dip-turn, where the reward:risk still clears <b>~1.2:1 AFTER costs + CGT</b>, and holds for days. Exits at the target, the stop, or the moment the <b>up-trend breaks</b> (turns down / loses the 50-day line) — so a good stock isn't ridden all the way down. <b>Far fewer trades = far less cost drag.</b> On PSX this is the honest way to beat fees.</span>
             </button>
-            <button className="pt-mode" onClick={() => { if (window.confirm('Day trading pays roughly 0.6–0.9% in costs on EVERY round-trip, plus CGT on gains. The app\'s own backtest showed it loses money after costs, while simply holding KSE-100 rose a lot over the same period. Short-Term Investing is strongly recommended instead.\n\nStart day-trading mode anyway (for learning)?')) startPaper(cap, 'intraday'); }}>
+            <button className="pt-mode" onClick={() => begin('intraday')}>
               <b>⚡ Intraday (day trading) — ⚠ costs usually win</b>
               <span>Takes A+ same-day setups and is flat by close. <b>Honest warning:</b> every round-trip pays heavy costs + CGT, so day trading bleeds for most retail — the app's backtest confirmed it's net-negative. Kept for learning only, <b>not recommended</b>.</span>
             </button>
