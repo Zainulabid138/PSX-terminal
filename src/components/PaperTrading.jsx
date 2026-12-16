@@ -19,6 +19,9 @@ const clock = (ms) => (ms ? new Date(ms).toLocaleTimeString('en-PK', { hour: '2-
 const dayLabel = (ms) => new Date(ms).toLocaleDateString('en-PK', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
 const dayKeyOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const heldDur = (a, b) => { if (!a || !b) return ''; const m = Math.max(0, Math.round((b - a) / 60000)); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
+// Add N trading days (skip Sat/Sun — PSX is closed) to a timestamp.
+const addTradingDays = (startMs, n) => { const d = new Date(startMs); let added = 0; while (added < n) { d.setDate(d.getDate() + 1); const wd = d.getDay(); if (wd !== 0 && wd !== 6) added += 1; } return d.getTime(); };
+const shortDate = (ms) => new Date(ms).toLocaleDateString('en-PK', { weekday: 'short', day: '2-digit', month: 'short' });
 
 export default function PaperTrading({ onSelect }) {
   const { paper, startPaper, resetPaper, equityRows, setPaperPriority } = useMarket();
@@ -49,7 +52,25 @@ export default function PaperTrading({ onSelect }) {
       const value = price * p.qty;
       const pl = (price - p.entry) * p.qty;
       const plPct = p.entry ? ((price - p.entry) / p.entry) * 100 : 0;
-      return { ...p, price, value, pl, plPct };
+      const invested = p.entry * p.qty;                                   // paisa jo is share me laga
+      const riskRs = p.stop != null ? (p.entry - p.stop) * p.qty : null;  // stop tak gaye to kitna doob sakta hai
+      const rewardRs = p.target != null ? (p.target - p.entry) * p.qty : null; // target laga to kitna banega
+      const rrGross = (riskRs && rewardRs && riskRs > 0) ? rewardRs / riskRs : null;
+      const toStopPct = (p.stop != null && price) ? ((price - p.stop) / price) * 100 : null;   // stop kitna neeche
+      const toTargetPct = (p.target != null && price) ? ((p.target - price) / price) * 100 : null; // target kitna upar
+      const daysHeld = Math.max(1, Math.round((Date.now() - p.openedAt) / 86400000));
+      // HONEST estimate of how long to the target — from the target move at a
+      // typical ~1.2%/day favourable drift for a qualifying short-term setup.
+      // It's a planning window shown as a range, NOT a promise or an auto-sell.
+      const tgtMovePct = (p.target != null && p.entry) ? ((p.target - p.entry) / p.entry) * 100 : null;
+      let estDaysMin = null, estDaysMax = null, holdUntil = null;
+      if (tgtMovePct != null && tgtMovePct > 0) {
+        const base = Math.min(20, Math.max(2, Math.round(tgtMovePct / 1.2)));
+        estDaysMin = Math.max(2, Math.round(base * 0.7));
+        estDaysMax = Math.min(25, Math.max(estDaysMin + 1, Math.round(base * 1.4)));
+        holdUntil = addTradingDays(p.openedAt, estDaysMax);
+      }
+      return { ...p, price, value, pl, plPct, invested, riskRs, rewardRs, rrGross, toStopPct, toTargetPct, daysHeld, estDaysMin, estDaysMax, holdUntil };
     });
     const holdingsValue = pos.reduce((s, p) => s + p.value, 0);
     const equity = paper.cash + holdingsValue;
@@ -198,16 +219,42 @@ export default function PaperTrading({ onSelect }) {
         <div className="card__head"><span>Open Positions ({stats.pos.length}/3)</span></div>
         {!stats.pos.length && <Empty>{status.open ? 'No open positions yet — the AI opens one when a fresh buy signal appears (scans every few minutes).' : 'No open positions. The AI will buy when it finds a signal during market hours.'}</Empty>}
         {stats.pos.map((p) => (
-          <div key={p.id} className="pt-row" onClick={() => onSelect(p.symbol)}>
-            <div className="pt-main">
-              <b className="link">{p.symbol}</b>
-              <span className="muted">×{p.qty} @ {fmtPrice(p.entry)} · stop {fmtPrice(p.stop)}{p.target ? ` · tgt ${fmtPrice(p.target)}` : ''}</span>
-              {p.reason && <span className="muted small">{p.reason}</span>}
+          <div key={p.id} className="pt-pos" onClick={() => onSelect(p.symbol)}>
+            <div className="pt-pos__top">
+              <div className="pt-pos__id">
+                <b className="link">{p.symbol}</b>
+                <span className="muted small">×{p.qty} shares @ {fmtPrice(p.entry)}</span>
+              </div>
+              <div className="pt-pos__now">
+                <span className="muted small">Now {fmtPrice(p.price)}</span>
+                <span className={p.pl >= 0 ? 'pos bold' : 'neg bold'}>{p.pl >= 0 ? '+' : ''}{rs(p.pl)} ({p.plPct >= 0 ? '+' : ''}{p.plPct.toFixed(1)}%)</span>
+              </div>
             </div>
-            <div className="pt-live">
-              <span>Now {fmtPrice(p.price)}</span>
-              <span className={p.pl >= 0 ? 'pos bold' : 'neg bold'}>{p.pl >= 0 ? '+' : ''}{rs(p.pl)} ({p.plPct >= 0 ? '+' : ''}{p.plPct.toFixed(1)}%)</span>
+            <div className="pt-pos__grid">
+              <div className="pt-cell">
+                <span className="pt-cell__k">💰 Invested</span>
+                <span className="pt-cell__v">{rs(p.invested)}</span>
+              </div>
+              <div className="pt-cell">
+                <span className="pt-cell__k">📊 Value now</span>
+                <span className="pt-cell__v">{rs(p.value)}</span>
+              </div>
+              <div className="pt-cell">
+                <span className="pt-cell__k">⛔ At risk · stop {fmtPrice(p.stop)}</span>
+                <span className="pt-cell__v neg">{p.riskRs != null ? `−${rs(p.riskRs)}` : '—'}{p.toStopPct != null ? ` · ${p.toStopPct.toFixed(1)}% away` : ''}</span>
+              </div>
+              <div className="pt-cell">
+                <span className="pt-cell__k">🎯 Reward · tgt {p.target ? fmtPrice(p.target) : '—'}</span>
+                <span className="pt-cell__v pos">{p.rewardRs != null ? `+${rs(p.rewardRs)}` : '—'}{p.toTargetPct != null ? ` · ${p.toTargetPct.toFixed(1)}% away` : ''}</span>
+              </div>
             </div>
+            <div className="pt-pos__plan">
+              <span className="pt-pill">📅 Held: Day {p.daysHeld}</span>
+              {p.estDaysMin != null && <span className="pt-pill">⏳ Plan: ~{p.estDaysMin}–{p.estDaysMax} trading days <span className="muted">(est.)</span></span>}
+              {p.holdUntil && <span className="pt-pill">🔔 Review by ~{shortDate(p.holdUntil)}</span>}
+              {p.rrGross && <span className="pt-pill">⚖ R:R {p.rrGross.toFixed(1)}:1</span>}
+            </div>
+            {p.reason && <div className="pt-pos__why muted small">{p.reason}</div>}
           </div>
         ))}
       </div>
@@ -269,7 +316,7 @@ export default function PaperTrading({ onSelect }) {
         </div>
       )}
 
-      <div className="sizer__note">Equity = cash + current value of open positions. P/L now <b>includes</b> realistic slippage, brokerage/fees and CGT (approximate PSX-retail costs), and each trade is sized to risk <b>1% of equity</b>. This proves the signal logic on paper — promising results build confidence, but never guarantee the same with real money.</div>
+      <div className="sizer__note">Equity = cash + current value of open positions. P/L now <b>includes</b> realistic slippage, brokerage/fees and CGT (approximate PSX-retail costs), and each trade is sized to risk <b>1% of equity</b>. <b>At risk</b> = loss if the stop hits; <b>Reward</b> = gain if the target hits. The <b>hold window (~days)</b> is an <b>estimate</b> from the target move at a typical pace — a planning guide, <b>not a promise</b>; the bot actually exits at the target, the stop, or the moment the up-trend breaks (whichever comes first). This proves the signal logic on paper — promising results build confidence, but never guarantee the same with real money.</div>
     </div>
   );
 }
